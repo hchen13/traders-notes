@@ -347,7 +347,7 @@ if __name__ == '__main__':
     """
     使用示例和测试
     """
-    from sector_etf_rotation_strategy.modules import MomentumScorer, RsrsScorer, EtfPoolManager
+    from sector_etf_rotation_strategy.core import MomentumScorer, RsrsScorer, EtfPoolManager
     from sector_etf_rotation_strategy.data import TushareLoader
     from sector_etf_rotation_strategy.strategy import StrategyRunner
     import os

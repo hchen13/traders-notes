@@ -88,18 +88,25 @@ def cmd_pool(args):
     
     elif args.action == 'add':
         if not args.query:
-            print("❌ 请提供ETF代码或名称（--query）")
+            print("❌ 请提供ETF代码或名称")
             sys.exit(1)
         pool_manager.add_etf_interactive(args.query)
     
     elif args.action == 'remove':
-        if not args.code:
-            print("❌ 请提供ETF代码（--code）")
+        if not args.query:
+            print("❌ 请提供ETF代码")
             sys.exit(1)
-        pool_manager.remove_etf(args.code)
+        pool_manager.remove_etf(args.query)
     
     elif args.action == 'validate':
         pool_manager.validate_pool()
+    
+    elif args.action == 'fix':
+        pool_manager.fix_pool(
+            dry_run=args.dry_run,
+            force=args.force,
+            backup=args.backup
+        )
 
 
 def cmd_backtest(args):
@@ -159,8 +166,20 @@ def main():
   # 显示ETF池
   python cli.py pool list
   
-  # 添加ETF
-  python cli.py pool add --query 芯片
+  # 添加ETF（新语法）
+  python cli.py pool add 芯片
+  
+  # 删除ETF
+  python cli.py pool remove 515980.SH
+  
+  # 修复ETF池数据（默认不备份）
+  python cli.py pool fix
+  
+  # 修复ETF池（预览模式）
+  python cli.py pool fix --dry-run
+  
+  # 修复ETF池（带备份）
+  python cli.py pool fix --backup
   
   # 执行回测
   python cli.py backtest --start 20240901 --end 20240930
@@ -182,11 +201,13 @@ def main():
     
     # pool 子命令
     pool_parser = subparsers.add_parser('pool', help='管理ETF池')
-    pool_parser.add_argument('action', choices=['list', 'add', 'remove', 'validate'],
+    pool_parser.add_argument('action', choices=['list', 'add', 'remove', 'validate', 'fix'],
                             help='操作类型')
-    pool_parser.add_argument('--query', help='ETF代码或名称（用于add）')
-    pool_parser.add_argument('--code', help='ETF代码（用于remove）')
+    pool_parser.add_argument('query', nargs='?', help='ETF代码或名称（用于add/remove）')
     pool_parser.add_argument('--config', default='etf_pool.csv', help='ETF池配置文件')
+    pool_parser.add_argument('--dry-run', action='store_true', help='仅预览修复，不实际修改（用于fix）')
+    pool_parser.add_argument('--force', action='store_true', help='不询问确认，直接修复（用于fix）')
+    pool_parser.add_argument('--backup', action='store_true', help='修复时备份原文件（用于fix）')
     
     # backtest 子命令
     backtest_parser = subparsers.add_parser('backtest', help='执行回测')

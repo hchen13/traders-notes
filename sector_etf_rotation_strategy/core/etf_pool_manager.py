@@ -325,6 +325,129 @@ class EtfPoolManager:
         """
         return {etf['etf_code']: etf['etf_name'] for etf in self.pool}
     
+    def fix_pool(self, dry_run: bool = False, force: bool = False, backup: bool = False) -> bool:
+        """
+        修复ETF池中的字段数据
+        
+        功能：
+        1. 验证所有ETF代码有效性
+        2. 从Tushare获取真实的ETF信息
+        3. 更新etf_name, index_name, list_date等字段
+        4. 提供修复预览和确认
+        
+        Args:
+            dry_run: 仅显示修复预览，不实际修改
+            force: 不询问确认，直接修复
+            backup: 修复前备份原文件
+            
+        Returns:
+            bool: 是否成功修复
+        """
+        import shutil
+        from datetime import datetime
+        
+        print("开始验证ETF池...")
+        print(f"共 {len(self.pool)} 个ETF需要验证\n")
+        
+        # Step 1: 验证ETF代码并获取真实信息
+        valid_etfs = []
+        invalid_codes = []
+        
+        for i, etf in enumerate(self.pool, 1):
+            code = etf['etf_code']
+            print(f"[{i}/{len(self.pool)}] 验证 {code}...", end=' ')
+            
+            try:
+                info = self.loader.get_etf_info(code)
+                if info:
+                    # 获取真实的ETF信息
+                    # 优先使用简称(extname)，如果没有则使用全称(csname)
+                    etf_name = info.get('extname') or info.get('csname', etf.get('etf_name', ''))
+                    
+                    fixed_etf = {
+                        'etf_code': code,
+                        'etf_name': etf_name,
+                        'index_name': info.get('index_name', etf.get('index_name', '')),
+                        'list_date': info.get('list_date', etf.get('list_date', '')),
+                        'notes': etf.get('notes', '')  # 保留原有notes
+                    }
+                    valid_etfs.append((etf, fixed_etf))
+                    print("✅")
+                else:
+                    invalid_codes.append(code)
+                    print("❌ 未找到数据")
+            except Exception as e:
+                invalid_codes.append(code)
+                print(f"❌ 错误: {str(e)[:50]}")
+        
+        print()
+        
+        # 显示验证结果
+        if invalid_codes:
+            print(f"⚠️  发现 {len(invalid_codes)} 个无效代码:")
+            for code in invalid_codes:
+                print(f"  - {code}")
+            print("\n这些代码将被跳过，请手动检查。\n")
+        else:
+            print(f"✅ 所有 {len(self.pool)} 个ETF代码有效\n")
+        
+        if not valid_etfs:
+            print("❌ 没有有效的ETF可以修复")
+            return False
+        
+        # Step 2: 显示修复预览
+        print("修复预览:")
+        print(f"{'='*100}")
+        print(f"{'代码':<15}{'字段':<15}{'当前值':<30}{'修复后值':<30}")
+        print(f"{'-'*100}")
+        
+        has_changes = False
+        for old_etf, new_etf in valid_etfs:
+            # 比较每个字段
+            for field in ['etf_name', 'index_name', 'list_date']:
+                old_val = old_etf.get(field, '')
+                new_val = new_etf.get(field, '')
+                
+                if old_val != new_val:
+                    has_changes = True
+                    print(f"{old_etf['etf_code']:<15}{field:<15}{old_val:<30}{new_val:<30}")
+        
+        print(f"{'='*100}\n")
+        
+        if not has_changes:
+            print("✅ 所有字段都已正确，无需修复")
+            return True
+        
+        # Step 3: 询问确认（除非force模式）
+        if dry_run:
+            print("🔍 预览模式：不会进行实际修改")
+            return True
+        
+        if not force:
+            confirm = input("是否应用修复? [y/N]: ")
+            if confirm.lower() != 'y':
+                print("❌ 已取消修复")
+                return False
+        
+        # Step 4: 备份原文件
+        if backup and os.path.exists(self.config_file):
+            timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+            backup_file = f"{self.config_file}.backup_{timestamp}"
+            shutil.copy2(self.config_file, backup_file)
+            print(f"✅ 已备份原文件: {backup_file}")
+        
+        # Step 5: 应用修复
+        fixed_pool = [new_etf for _, new_etf in valid_etfs]
+        self.pool = fixed_pool
+        self.save_pool()
+        
+        print(f"✅ 修复完成！已更新 {len(fixed_pool)} 个ETF")
+        
+        if invalid_codes:
+            print(f"⚠️  {len(invalid_codes)} 个无效代码已跳过，请手动处理")
+        
+        return True
+    
     @staticmethod
     def create_default_pool(config_file: str = "etf_pool.csv") -> None:
         """

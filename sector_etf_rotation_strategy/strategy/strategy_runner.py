@@ -22,7 +22,7 @@ class StrategyRunner:
     - 结果记录与输出
     
     使用示例：
-        >>> from sector_etf_rotation_strategy.modules import MomentumScorer, RsrsScorer, EtfPoolManager
+        >>> from sector_etf_rotation_strategy.core import MomentumScorer, RsrsScorer, EtfPoolManager
         >>> from sector_etf_rotation_strategy.data import TushareLoader
         >>> 
         >>> loader = TushareLoader()
@@ -325,7 +325,7 @@ if __name__ == '__main__':
     """
     使用示例和测试
     """
-    from sector_etf_rotation_strategy.modules import MomentumScorer, RsrsScorer, EtfPoolManager
+    from sector_etf_rotation_strategy.core import MomentumScorer, RsrsScorer, EtfPoolManager
     from sector_etf_rotation_strategy.data import TushareLoader
     import os
     
