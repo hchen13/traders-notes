@@ -44,13 +44,17 @@ class InteractiveComponents:
         ]
 
         # 构建rangeslider配置
-        rangeslider_config = dict(visible=show_slider) if show_slider else None
-        if show_slider and date_range:
-            # 显式设置slider的范围，避免使用不合理的默认范围
-            rangeslider_config = dict(
-                visible=True,
-                range=date_range
-            )
+        if show_slider:
+            if date_range:
+                # 设置rangeslider的范围为数据实际范围，避免显示过大的范围
+                rangeslider_config = dict(
+                    visible=True,
+                    range=date_range  # rangeslider使用数据的实际范围
+                )
+            else:
+                rangeslider_config = dict(visible=True)
+        else:
+            rangeslider_config = None
 
         fig.update_xaxes(
             rangeselector=dict(

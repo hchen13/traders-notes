@@ -6,7 +6,7 @@ import tushare as ts
 from dotenv import load_dotenv
 
 
-load_dotenv(override=True)
+load_dotenv()
 
 
 class TushareLoader:
@@ -98,36 +98,38 @@ class TushareLoader:
     def get_etf_daily(self,
                      code: str,
                      start_date: str,
-                     end_date: str) -> pd.DataFrame:
+                     end_date: str,
+                     adj: str = 'qfq') -> pd.DataFrame:
         """
         获取指定ETF的日线行情
         
-        使用 pro_bar(asset='FD') 实现
-        参考: https://tushare.pro/document/2?doc_id=109
-        
-        注意: pro_bar 返回的数据是由近及远（最新日期在前），本方法统一返回由远及近（最旧日期在前）
+        使用 fund_daily + fund_adj 实现前复权
+        注意: 不再使用 pro_bar，因为其对ETF的前复权功能存在bug
         
         Args:
             code: ETF代码（如 '513100.SH'）
             start_date: 开始日期 (YYYYMMDD)
             end_date: 结束日期 (YYYYMMDD)
+            adj: 复权类型，可选值:
+                - 'qfq': 前复权（默认）
+                - None: 不复权
         
         Returns:
             pd.DataFrame: 日线行情数据（按时间升序，trade_date 为字符串格式 YYYYMMDD）
         
         Raises:
-            ValueError: 未找到数据
+            ValueError: 未找到数据或复权类型不支持
             Exception: API调用失败
         
         Examples:
             >>> loader = TushareLoader()
-            >>> df = loader.get_etf_daily('513100.SH', '20240101', '20241010')
-            >>> print(df.iloc[0]['trade_date'])  # 最早的日期
+            >>> df = loader.get_etf_daily('513100.SH', '20240101', '20241010')  # 默认前复权
+            >>> df_no_adj = loader.get_etf_daily('513100.SH', '20240101', '20241010', adj=None)  # 不复权
         """
         try:
-            df = ts.pro_bar(
+            # 1. 获取不复权数据（使用 fund_daily 而不是 pro_bar）
+            df = self.pro.fund_daily(
                 ts_code=code,
-                asset='FD',  # 基金
                 start_date=start_date,
                 end_date=end_date
             )
@@ -135,24 +137,88 @@ class TushareLoader:
             if df is None or df.empty:
                 raise ValueError(f"未找到ETF数据: {code}")
             
-            # 数据处理：使用 datetime 排序，然后转回字符串
-            # 1. 转换为 datetime 用于正确排序
-            df['_temp_date'] = pd.to_datetime(df['trade_date'], format='%Y%m%d')
-            # 2. 按时间升序排序（由远及近）
-            df = df.sort_values('_temp_date').reset_index(drop=True)
-            # 3. 删除临时列
-            df = df.drop('_temp_date', axis=1)
+            # 2. 如果需要前复权，获取复权因子并计算
+            if adj == 'qfq':
+                adj_factors = self.pro.fund_adj(
+                    ts_code=code,
+                    start_date=start_date,
+                    end_date=end_date
+                )
+                
+                if adj_factors is None or adj_factors.empty:
+                    raise ValueError(f"未找到复权因子数据: {code}")
+                
+                df = self._apply_qfq(df, adj_factors)
+            elif adj is not None:
+                raise ValueError(f"不支持的复权类型: {adj}，仅支持 'qfq' 或 None")
             
-            # 4. 统一列名：将 'vol' 重命名为 'volume' 以保持一致性
-            if 'vol' in df.columns:
-                df = df.rename(columns={'vol': 'volume'})
-            
-            return df
+            # 3. 后处理（排序、重命名列）
+            return self.post_process_ts_candlesticks(df)
             
         except Exception as e:
             if isinstance(e, ValueError):
                 raise
             raise Exception(f"获取ETF日线数据失败: {code}, 错误: {e}")
+    
+    def _apply_qfq(self, df: pd.DataFrame, adj_factors: pd.DataFrame) -> pd.DataFrame:
+        """
+        对日线数据应用前复权
+        
+        前复权公式: 前复权价 = 不复权价 * adj_factor / adj_factor[最新日期]
+        参考: tushare pro_bar 的实现逻辑
+        
+        Args:
+            df: 不复权日线数据
+            adj_factors: 复权因子数据（降序排列，最新日期在第一行）
+        
+        Returns:
+            前复权后的日线数据
+        """
+        # 1. 合并复权因子
+        df = df.merge(
+            adj_factors[['trade_date', 'adj_factor']], 
+            on='trade_date', 
+            how='left'
+        )
+        
+        # 2. 获取基准复权因子（最新日期的adj_factor）
+        base_adj_factor = adj_factors.iloc[0]['adj_factor']
+        
+        # 3. 对价格字段进行前复权
+        price_columns = ['open', 'high', 'low', 'close', 'pre_close']
+        for col in price_columns:
+            if col in df.columns:
+                df[col] = df[col] * df['adj_factor'] / base_adj_factor
+        
+        # 4. 重新计算涨跌额和涨跌幅
+        df['change'] = df['close'] - df['pre_close']
+        df['pct_chg'] = df['change'] / df['pre_close'] * 100
+        
+        # 5. 删除 adj_factor 列
+        df = df.drop('adj_factor', axis=1)
+        
+        return df
+    
+    def post_process_ts_candlesticks(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        处理Tushare的日线行情数据
+        
+        Args:
+            df: Tushare的日线行情数据
+        """
+        # 数据处理：使用 datetime 排序，然后转回字符串
+        # 1. 转换为 datetime 用于正确排序
+        df['_temp_date'] = pd.to_datetime(df['trade_date'], format='%Y%m%d')
+        # 2. 按时间升序排序（由远及近）
+        df = df.sort_values('_temp_date').reset_index(drop=True)
+        # 3. 删除临时列
+        df = df.drop('_temp_date', axis=1)
+        
+        # 4. 统一列名：将 'vol' 重命名为 'volume' 以保持一致性
+        if 'vol' in df.columns:
+            df = df.rename(columns={'vol': 'volume'})
+
+        return df
 
     def set_benchmark(self, code: str) -> None:
         """

@@ -106,8 +106,12 @@ class VisualizationEngine:
 
         # 添加回归线
         if show_regression:
+            # 对于单ETF图表，如果有subplot（show_volume=True），subplot_index=0（价格图）
+            # 如果没有subplot，subplot_index=None
+            subplot_idx = 0 if show_volume else None
             fig = self.candlestick_plotter.add_regression_line(
-                fig, etf_data, window=regression_window, row=row_k, col=1
+                fig, etf_data, window=regression_window, row=row_k, col=1,
+                add_annotation=True, subplot_index=subplot_idx
             )
 
         # 添加成交量
@@ -135,7 +139,6 @@ class VisualizationEngine:
                 fig.update_yaxes(range=y_range)
         
         # 跳过周末和节假日（不显示非交易日的空白）
-        # 设置X轴初始显示范围为数据的实际日期范围
         date_range = [etf_data.index.min(), etf_data.index.max()]
         fig.update_xaxes(
             rangebreaks=[
@@ -145,8 +148,39 @@ class VisualizationEngine:
             range=date_range  # 设置初始显示范围
         )
 
-        # 添加日期范围选择器（传入日期范围）
-        fig = self.interactive.add_range_selector(fig, show_slider=True, date_range=date_range)
+        # 添加日期范围选择器和rangeslider
+        if show_volume:
+            # 有成交量子图时：
+            # - 价格图（row=1）显示rangeselector，不显示rangeslider
+            # - 成交量图（row=2）显示rangeslider，由于shared_xaxes=True，rangeslider会显示K线缩略图并控制所有subplot
+            fig.update_xaxes(
+                rangeselector=dict(
+                    buttons=list([
+                        dict(count=1, label="1M", step="month", stepmode="backward"),
+                        dict(count=3, label="3M", step="month", stepmode="backward"),
+                        dict(count=6, label="6M", step="month", stepmode="backward"),
+                        dict(count=1, label="1Y", step="year", stepmode="backward"),
+                        dict(step="all", label="All")
+                    ]),
+                    bgcolor="rgba(150, 150, 150, 0.1)",
+                    activecolor="rgba(100, 100, 100, 0.3)",
+                    font=dict(color="black")
+                ),
+                rangeslider=dict(visible=False),
+                row=1, col=1
+            )
+            # 成交量子图显示rangeslider（显示在最底部）
+            fig.update_xaxes(
+                rangeslider=dict(
+                    visible=True, 
+                    range=date_range,
+                    thickness=0.05  # 减小rangeslider高度占比
+                ),
+                row=2, col=1
+            )
+        else:
+            # 没有成交量子图时，使用默认的add_range_selector
+            fig = self.interactive.add_range_selector(fig, show_slider=True, date_range=date_range)
 
         # 启用缩放和平移
         fig = self.interactive.enable_zoom_and_pan(fig)
@@ -156,7 +190,10 @@ class VisualizationEngine:
     def create_multi_etf_comparison(
         self,
         etf_data_dict: Dict[str, pd.DataFrame],
-        mode: str = "normalized"
+        mode: str = "normalized",
+        show_regression: bool = False,
+        regression_window: int = 20,
+        sorting: str = None
     ) -> go.Figure:
         """
         创建多ETF同屏对比图
@@ -164,15 +201,27 @@ class VisualizationEngine:
         Args:
             etf_data_dict: {etf_name: etf_data}字典
             mode: "normalized"（归一化对比）或"grid"（网格布局）
+            show_regression: 是否显示动量回归线（仅grid模式支持）
+            regression_window: 回归窗口天数（默认20天）
+            sorting: 排序方式，仅在grid模式且show_regression=True时有效
+                    None: 默认顺序（etf_pool顺序）
+                    "desc": 按得分从大到小排列
+                    "asc": 按得分从小到大排列
 
         Returns:
             plotly Figure对象
 
         Raises:
-            ValueError: 当mode不正确时
+            ValueError: 当mode不正确时或sorting参数不合法时
         """
         if mode not in ["normalized", "grid"]:
             raise ValueError(f"mode必须是'normalized'或'grid'，当前: {mode}")
+        
+        if sorting is not None and sorting not in ["asc", "desc"]:
+            raise ValueError(f"sorting必须是None、'asc'或'desc'，当前: {sorting}")
+        
+        if sorting is not None and not show_regression:
+            raise ValueError("只有当show_regression=True时才支持排序")
 
         # 确保所有数据使用日期索引
         etf_data_dict = {
@@ -183,7 +232,12 @@ class VisualizationEngine:
         if mode == "normalized":
             return self._create_normalized_comparison(etf_data_dict)
         else:
-            return self._create_grid_comparison(etf_data_dict)
+            return self._create_grid_comparison(
+                etf_data_dict,
+                show_regression=show_regression,
+                regression_window=regression_window,
+                sorting=sorting
+            )
 
     def _create_normalized_comparison(
         self,
@@ -214,7 +268,7 @@ class VisualizationEngine:
             **DEFAULT_LAYOUT
         )
         
-        # 跳过周末和节假日，设置初始显示范围
+        # 跳过周末和节假日
         # 获取所有ETF数据的日期范围
         all_dates = pd.concat([df.index.to_series() for df in etf_data_dict.values()])
         x_min, x_max = all_dates.min(), all_dates.max()
@@ -236,9 +290,34 @@ class VisualizationEngine:
 
     def _create_grid_comparison(
         self,
-        etf_data_dict: Dict[str, pd.DataFrame]
+        etf_data_dict: Dict[str, pd.DataFrame],
+        show_regression: bool = False,
+        regression_window: int = 20,
+        sorting: str = None
     ) -> go.Figure:
         """创建网格布局对比图（内部方法）"""
+        
+        # 如果需要排序，先计算所有ETF的得分
+        if sorting is not None and show_regression:
+            etf_scores = {}
+            for name, data in etf_data_dict.items():
+                # 创建临时figure来计算得分
+                temp_fig = go.Figure()
+                _, _, _, score = self.candlestick_plotter.add_regression_line(
+                    temp_fig, data, window=regression_window, 
+                    row=1, col=1, add_annotation=False
+                )
+                etf_scores[name] = score
+            
+            # 根据得分排序
+            if sorting == "desc":
+                sorted_names = sorted(etf_scores.keys(), key=lambda x: etf_scores[x], reverse=True)
+            else:  # asc
+                sorted_names = sorted(etf_scores.keys(), key=lambda x: etf_scores[x])
+            
+            # 重新组织etf_data_dict，按排序后的顺序
+            etf_data_dict = {name: etf_data_dict[name] for name in sorted_names}
+        
         n_etfs = len(etf_data_dict)
 
         # 计算网格大小
@@ -251,12 +330,12 @@ class VisualizationEngine:
         else:
             rows, cols = 4, 3
 
-        # 创建子图
+        # 创建子图（增加垂直间距以容纳标题）
         fig = make_subplots(
             rows=rows, cols=cols,
             subplot_titles=list(etf_data_dict.keys()),
             shared_xaxes=True,
-            vertical_spacing=0.08,
+            vertical_spacing=0.12,  # 增加垂直间距，避免标题和slider重叠
             horizontal_spacing=0.08
         )
 
@@ -270,21 +349,29 @@ class VisualizationEngine:
             )
             fig.add_trace(candlestick, row=row, col=col)
             
-            # 为每个子图设置合适的Y轴范围
-            y_range = self._calculate_yaxis_range(data, margin=0.05)
+            # 如果启用回归线，为每个子图添加回归线
+            if show_regression:
+                fig = self.candlestick_plotter.add_regression_line(
+                    fig, data, window=regression_window, row=row, col=col,
+                    add_annotation=True, subplot_index=idx
+                )
+            
+            # 为每个子图设置合适的Y轴范围（grid模式使用更大的margin避免截断）
+            # 使用15%的margin确保所有K线都能完整显示
+            y_range = self._calculate_yaxis_range(data, margin=0.15)
             if y_range:
-                fig.update_yaxes(range=y_range, row=row, col=col)
+                fig.update_yaxes(range=y_range, row=row, col=col, autorange=False)
 
-        # 更新布局
+        # 更新布局（增加高度以适应更大的垂直间距）
         fig.update_layout(
             title='多ETF网格对比',
-            height=300 * rows,
+            height=350 * rows,  # 增加每行高度，给标题和slider留出更多空间
             template=self.template,
             showlegend=False,
             hovermode='x unified'  # 光标同步
         )
         
-        # 跳过周末和节假日，设置初始显示范围
+        # 跳过周末和节假日
         # 获取所有ETF数据的日期范围
         all_dates = pd.concat([df.index.to_series() for df in etf_data_dict.values()])
         x_min, x_max = all_dates.min(), all_dates.max()
@@ -299,8 +386,36 @@ class VisualizationEngine:
             range=date_range  # 设置初始显示范围
         )
         
-        # 添加日期范围选择器（应用到所有X轴）
-        fig = self.interactive.add_range_selector(fig, show_slider=True, date_range=date_range)
+        # 在grid模式下只在最底部的X轴显示slider，避免标题位置混乱
+        # 只对最后一行的子图添加slider
+        for idx in range(n_etfs):
+            row = idx // cols + 1
+            col = idx % cols + 1
+            
+            # 只对最后一行的子图显示slider和日期范围选择器
+            if row == rows:
+                fig.update_xaxes(
+                    rangeselector=dict(
+                        buttons=[
+                            dict(count=1, label="1M", step="month", stepmode="backward"),
+                            dict(count=3, label="3M", step="month", stepmode="backward"),
+                            dict(count=6, label="6M", step="month", stepmode="backward"),
+                            dict(count=1, label="1Y", step="year", stepmode="backward"),
+                            dict(label="All", step="all")
+                        ],
+                        bgcolor="rgba(150, 150, 150, 0.1)",
+                        activecolor="rgba(100, 100, 100, 0.3)",
+                        font=dict(color="black")
+                    ),
+                    rangeslider=dict(visible=True, range=date_range),
+                    row=row, col=col
+                )
+            else:
+                # 其他行不显示slider
+                fig.update_xaxes(
+                    rangeslider=dict(visible=False),
+                    row=row, col=col
+                )
 
         return fig
 
@@ -535,12 +650,19 @@ class VisualizationEngine:
         else:
             return None
         
-        # 计算范围
+        # 处理边界情况：如果数据范围为0或过小，避免除零错误
         data_range = data_max - data_min
+        if data_range == 0 or pd.isna(data_range):
+            # 如果价格没有变化，使用固定的相对范围
+            data_range = abs(data_max) * 0.01 if data_max != 0 else 1.0
         
         # 添加边距（上下各margin%）
         y_min = data_min - data_range * margin
         y_max = data_max + data_range * margin
+        
+        # 确保y_min不为负（对于价格数据）
+        if y_min < 0:
+            y_min = 0
         
         return (y_min, y_max)
     

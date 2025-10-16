@@ -126,7 +126,9 @@ class CandlestickPlotter:
 
     def add_regression_line(self, fig: go.Figure, df: pd.DataFrame,
                            window: int = 20,
-                           row: int = 1, col: int = 1) -> go.Figure:
+                           row: int = 1, col: int = 1,
+                           add_annotation: bool = True,
+                           subplot_index: int = None) -> go.Figure:
         """
         添加动量回归线（只显示最后一天的回归线段，覆盖过去window天）
 
@@ -136,9 +138,12 @@ class CandlestickPlotter:
             window: 回归窗口天数
             row: 子图行号
             col: 子图列号
+            add_annotation: 是否添加注释框（斜率、R²、得分）
+            subplot_index: subplot索引（0-based），用于确定轴引用
 
         Returns:
-            更新后的Figure对象
+            更新后的Figure对象和回归统计信息(slope, r_squared, score)的元组，
+            如果不添加注释则只返回Figure
         """
         if len(df) < window:
             return fig
@@ -182,12 +187,16 @@ class CandlestickPlotter:
             # 如果不是subplot，直接添加
             fig.add_trace(trace)
 
+        # 如果不需要添加注释，直接返回
+        if not add_annotation:
+            return fig, slope, r_squared, (10000 * slope * r_squared)
+        
         # 添加注释（显示斜率和R²）
         score = 10000 * slope * r_squared
 
         annotation_text = (
             f"斜率: {slope:.4f}<br>"
-            f"R²: {r_squared:.4f}<br>"
+            f"R²: {r_squared:.2%}<br>"
             f"得分: {score:.2f}"
         )
         
@@ -199,7 +208,32 @@ class CandlestickPlotter:
             bgcolor = "rgba(255,255,255,0.9)"
             font_color = "black"
 
-        try:
+        # 检查是否为subplot（通过检查layout中是否有xaxis2等）
+        is_subplot = 'xaxis2' in fig.layout or hasattr(fig, '_grid_ref')
+        
+        if is_subplot and subplot_index is not None:
+            # 在subplot中，需要使用特定子图的domain坐标系
+            # Plotly的subplot轴命名：第一个是x/y，后续是x2/y2, x3/y3...
+            if subplot_index == 0:
+                xref, yref = "x domain", "y domain"
+            else:
+                xref = f"x{subplot_index + 1} domain"
+                yref = f"y{subplot_index + 1} domain"
+            
+            fig.add_annotation(
+                xref=xref, yref=yref,
+                x=0.02, y=0.98,
+                text=annotation_text,
+                showarrow=False,
+                bgcolor=bgcolor,
+                bordercolor=color,
+                borderwidth=2,
+                font=dict(size=11, color=font_color),
+                xanchor='left',
+                yanchor='top'
+            )
+        else:
+            # 不是subplot，使用paper坐标
             fig.add_annotation(
                 xref="paper", yref="paper",
                 x=0.02, y=0.98,
@@ -209,19 +243,8 @@ class CandlestickPlotter:
                 bordercolor=color,
                 borderwidth=2,
                 font=dict(size=11, color=font_color),
-                row=row, col=col
-            )
-        except Exception:
-            # 如果不是subplot，使用普通annotation
-            fig.add_annotation(
-                xref="paper", yref="paper",
-                x=0.02, y=0.98,
-                text=annotation_text,
-                showarrow=False,
-                bgcolor=bgcolor,
-                bordercolor=color,
-                borderwidth=2,
-                font=dict(size=11, color=font_color)
+                xanchor='left',
+                yanchor='top'
             )
 
         return fig
@@ -240,8 +263,8 @@ class CandlestickPlotter:
             fig = make_subplots(
                 rows=2, cols=1,
                 shared_xaxes=True,
-                vertical_spacing=0.03,
-                row_heights=[0.7, 0.3],
+                vertical_spacing=0.05,
+                row_heights=[0.75, 0.25],
                 subplot_titles=('价格', '成交量')
             )
         else:

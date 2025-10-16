@@ -105,6 +105,12 @@ fig = vis.create_multi_etf_comparison(
 fig.show()
 ```
 
+**特性**：
+- ✅ 自动计算网格布局（最多4×3）
+- ✅ 自动调整Y轴范围，防止K线截断（10% margin）
+- ✅ 所有子图共享X轴（光标同步）
+- ✅ 自动跳过周末和节假日
+
 ### 3. RSRS择时分析
 
 ```python
