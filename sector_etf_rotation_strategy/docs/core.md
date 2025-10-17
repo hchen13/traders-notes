@@ -134,22 +134,49 @@ print(f"信号: {signal}")  # BUY / SELL / KEEP
 ### 计算RSRS得分序列
 
 ```python
-# 计算完整的RSRS得分时间序列
-rsrs_scores = rsrs.calculate_rsrs_score(
+# 计算完整的RSRS得分时间序列及来源变量
+result = rsrs.calculate_rsrs_score(
     high_prices=index_high,
     low_prices=index_low
 )
 
+# 获取各种序列
+rsrs_scores = result['rsrs_scores']  # 最终RSRS得分序列
+z_scores = result['z_scores']       # Z-score标准化序列
+r_squareds = result['r_squareds']   # R²拟合度序列
+betas = result['betas']             # OLS回归斜率序列
+
 # 查看最新得分
 current_score = rsrs_scores.iloc[-1]
+current_z = z_scores.iloc[-1]
+current_r2 = r_squareds.iloc[-1]
+current_beta = betas.iloc[-1]
+
 print(f"当前RSRS得分: {current_score:.4f}")
+print(f"组成要素: Z-score={current_z:.4f}, R²={current_r2:.4f}, Beta={current_beta:.4f}")
 
 # 绘制得分曲线
 import matplotlib.pyplot as plt
-rsrs_scores.plot()
-plt.axhline(0.7, color='g', linestyle='--', label='买入线')
-plt.axhline(-0.7, color='r', linestyle='--', label='卖出线')
-plt.legend()
+
+fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 8))
+
+# 主图：RSRS得分
+rsrs_scores.plot(ax=ax1)
+ax1.axhline(0.7, color='g', linestyle='--', label='买入线')
+ax1.axhline(-0.7, color='r', linestyle='--', label='卖出线')
+ax1.set_title('RSRS得分序列')
+ax1.legend()
+ax1.grid(True)
+
+# 子图：来源变量
+z_scores.plot(ax=ax2, label='Z-score', alpha=0.7)
+r_squareds.plot(ax=ax2, label='R²', alpha=0.7)
+betas.plot(ax=ax2, label='Beta', alpha=0.7)
+ax2.set_title('RSRS来源变量')
+ax2.legend()
+ax2.grid(True)
+
+plt.tight_layout()
 plt.show()
 ```
 
@@ -195,11 +222,14 @@ signal = rsrs.generate_signal(
 )
 
 # 计算得分序列
-scores = rsrs.calculate_rsrs_score(df['high'], df['low'])
+result = rsrs.calculate_rsrs_score(df['high'], df['low'])
+rsrs_scores = result['rsrs_scores']
 
 # 输出结果
 print(f"当前信号: {signal}")
-print(f"当前RSRS得分: {scores.iloc[-1]:.4f}")
+print(f"当前RSRS得分: {rsrs_scores.iloc[-1]:.4f}")
+print(f"组成要素: Z-score={result['z_scores'].iloc[-1]:.4f}, "
+      f"R²={result['r_squareds'].iloc[-1]:.4f}, Beta={result['betas'].iloc[-1]:.4f}")
 
 if signal == 'BUY':
     print("✅ 建议买入：市场强势，支撑远大于阻力")

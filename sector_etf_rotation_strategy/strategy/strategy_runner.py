@@ -131,25 +131,26 @@ class StrategyRunner:
         best_etf = self.momentum_scorer.get_best_etf(momentum_scores)
         best_etf_name = etf_names.get(best_etf, best_etf)
         
-        # 4. 获取基准指数数据并计算RSRS信号
-        benchmark_df = self.loader.get_benchmark_daily(start_date, date)
+        # 4. 获取选中ETF的数据并计算RSRS信号（使用ETF自己的K线数据）
+        best_etf_df = etf_data_dict[best_etf]
         
-        if benchmark_df is None or benchmark_df.empty:
-            raise ValueError(f"未能获取基准指数数据（日期: {date}）")
-        
-        # 计算RSRS信号
+        # 计算RSRS信号（使用选中ETF的K线数据）
         signal = self.rsrs_scorer.generate_signal(
-            close_prices=benchmark_df['close'],
-            high_prices=benchmark_df['high'],
-            low_prices=benchmark_df['low']
+            close_prices=best_etf_df['close'],
+            high_prices=best_etf_df['high'],
+            low_prices=best_etf_df['low']
         )
         
-        # 获取RSRS得分
-        rsrs_scores = self.rsrs_scorer.calculate_rsrs_score(
-            high_prices=benchmark_df['high'],
-            low_prices=benchmark_df['low']
+        # 获取RSRS得分（使用选中ETF的K线数据）
+        rsrs_result = self.rsrs_scorer.calculate_rsrs_score(
+            high_prices=best_etf_df['high'],
+            low_prices=best_etf_df['low']
         )
+        rsrs_scores = rsrs_result['rsrs_scores']
         current_rsrs_score = rsrs_scores.iloc[-1] if not rsrs_scores.empty else np.nan
+        
+        # 获取基准指数数据（用于返回结果中的统计信息）
+        benchmark_df = self.loader.get_benchmark_daily(start_date, date)
         
         # 5. 组装结果
         result = {
@@ -418,4 +419,3 @@ if __name__ == '__main__':
     print("\n" + "=" * 80)
     print("示例完成")
     print("=" * 80)
-

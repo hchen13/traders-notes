@@ -6,6 +6,7 @@ from visualization.visualization_engine import VisualizationEngine
 from core.momentum_scorer import MomentumScorer
 from core.rsrs_scorer import RsrsScorer
 from dotenv import load_dotenv
+from datetime import datetime
 
 
 env_path = os.path.join(os.path.dirname(__file__), ".env")
@@ -26,53 +27,33 @@ rsrs_scorer = RsrsScorer()
 
 
 def main():
-    kline_dict = {
-    }
-    for etf in etf_pool_manager.pool:
-        candlesticks = loader.get_etf_daily(etf['etf_code'], '20250815', '20251015')
-        chart_name = f"{etf['etf_name']}({etf['etf_code']})"
-        kline_dict[chart_name] = candlesticks
-        momentum_score = momentum_scorer.calculate_momentum_score(candlesticks['close'])
-        print(f"{chart_name} 动量得分: {momentum_score}")
-        rsrs_score = rsrs_scorer.calculate_rsrs_score(candlesticks['high'], candlesticks['low'])
-        # print(f"{chart_name} RSRS得分: {rsrs_score}")
-    
-    # 获取第一个ETF的数据用于单独显示
-    first_etf_name = list(kline_dict.keys())[0]
-    fig1 = vis.create_candlestick_chart(
-        kline_dict[first_etf_name], 
-        first_etf_name,
-        show_regression=True
-    )
+    # start_date = "20100101"
+    # end_date = datetime.now().strftime("%Y%m%d")
+    # kline_dict = {}
+    # for etf in etf_pool_manager.pool[0]:
+    #     candlesticks = loader.get_etf_daily(etf['etf_code'], start_date, end_date)
+    #     chart_name = f"{etf['etf_name']}({etf['etf_code']})"
+    #     kline_dict[chart_name] = candlesticks
+    #     momentum_score = momentum_scorer.calculate_momentum_score(candlesticks['close'])
+    #     print(f"{chart_name} 动量得分: {momentum_score}")
+    #     rsrs_result = rsrs_scorer.calculate_rsrs_score(candlesticks['high'], candlesticks['low'])
+    #     rsrs_score = rsrs_result['rsrs_scores']
+    #     # print(f"{chart_name} RSRS得分: {rsrs_score.iloc[-1] if not rsrs_score.empty else 'N/A'}")
+    #     print(f"{chart_name} RSRS得分来源: z_score={rsrs_result['z_scores'].iloc[-1]:.4f}, "
+    #           f"r²={rsrs_result['r_squareds'].iloc[-1]:.4f}, beta={rsrs_result['betas'].iloc[-1]:.4f}")
 
-    # Grid模式 - 按得分降序排列（得分最高的在前面）
-    fig2 = vis.create_multi_etf_comparison(
-        etf_data_dict=kline_dict,
-        mode="grid",
-        show_regression=True,
-        regression_window=20,
-        sorting="desc"
-    )
-    
-    fig1.show()
-    fig2.show()
-    
-    # sample_etf = '159851.SZ'
-    
-    # # 方法1: 使用 TushareLoader 前复权（新的实现）
-    # k1 = loader.get_etf_daily(sample_etf, '20250110', '20251016')
-    
-    # # 方法2: 不复权
-    # k2 = loader.get_etf_daily(sample_etf, '20250110', '20251016', adj=None)
-    
-    # # 可视化前复权数据
-    # fig = vis.create_candlestick_chart(
-    #     etf_data=k1,
-    #     etf_name=f"{sample_etf}(前复权)",
-    #     show_volume=True,
-    #     show_regression=True
-    # )
-    # fig.show()
+    # print(rsrs_result.keys())
 
+    code = "159928.SZ"
+    df = pro.fund_adj(ts_code=code, start_date='20250101', end_date='20251016')
+    print(f"时间区间: {df['trade_date'].iloc[0]} - {df['trade_date'].iloc[-1]}")
+    print(f"复权因子: {df['adj_factor'].iloc[0]} - {df['adj_factor'].iloc[-1]}")
+
+    print("=" * 80)
+    print('\n\n')
+    df = pro.fund_adj(ts_code=code, start_date='20100101', end_date='20251016')
+    print(f"时间区间: {df['trade_date'].iloc[0]} - {df['trade_date'].iloc[-1]}")
+    print(f"复权因子: {df['adj_factor'].iloc[0]} - {df['adj_factor'].iloc[-1]}")
+    
 if __name__ == "__main__":
     main()

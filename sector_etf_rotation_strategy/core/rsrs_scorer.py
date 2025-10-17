@@ -18,13 +18,22 @@ class RsrsScorer:
     RSRS择时系统
 
     核心功能：计算RSRS指标、生成择时信号（BUY/SELL/KEEP）、双重确认机制
-    
+
     支持两种指标类型：
         - modified: 修正标准分 (Z-score × R²)
         - right_skew: 右偏标准分 (Z-score × R² × β) - 推荐使用
 
+    主要方法：
+        - calculate_rsrs_score(): 计算RSRS得分及来源变量（z-score, r², beta）
+        - generate_signal(): 生成择时信号（BUY/SELL/KEEP）
+
     使用示例：
         >>> scorer = RsrsScorer(indicator_type='right_skew', rsrs_window=18, threshold=0.7)
+        >>> result = scorer.calculate_rsrs_score(high_prices, low_prices)
+        >>> rsrs_scores = result['rsrs_scores']  # 最终RSRS得分序列
+        >>> z_scores = result['z_scores']       # Z-score标准化序列
+        >>> r_squareds = result['r_squareds']   # R²拟合度序列
+        >>> betas = result['betas']             # OLS回归斜率序列
         >>> signal = scorer.generate_signal(close_prices, high_prices, low_prices)
     """
 
@@ -106,12 +115,12 @@ class RsrsScorer:
 
     def calculate_rsrs_score(
         self, high_prices: pd.Series, low_prices: pd.Series
-    ) -> pd.Series:
+    ) -> dict:
         """
-        计算RSRS得分序列
+        计算RSRS得分序列及其来源变量
 
         步骤：滚动OLS回归 -> 斜率 -> Z-score -> 得分
-        
+
         根据指标类型计算：
             - modified: 修正标准分 = Z-score × R²
             - right_skew: 右偏标准分 = Z-score × R² × β
@@ -121,7 +130,11 @@ class RsrsScorer:
             low_prices: 最低价序列
 
         Returns:
-            pd.Series: RSRS得分序列
+            dict: 包含以下键值的字典：
+                - 'rsrs_scores': pd.Series, 最终RSRS得分序列
+                - 'z_scores': pd.Series, Z-score标准化序列
+                - 'r_squareds': pd.Series, R²拟合度序列
+                - 'betas': pd.Series, OLS回归斜率序列
 
         Raises:
             ValueError: 数据长度不足时
@@ -163,7 +176,13 @@ class RsrsScorer:
             # 右偏标准分：Z-score × R² × β
             rsrs_scores = zscore_series * r_squared_series * slope_series
 
-        return rsrs_scores
+        # 返回所有来源变量
+        return {
+            'rsrs_scores': rsrs_scores,
+            'z_scores': zscore_series,
+            'r_squareds': r_squared_series,
+            'betas': slope_series
+        }
 
     def generate_signal(
         self,
@@ -198,7 +217,8 @@ class RsrsScorer:
             )
 
         # 计算RSRS得分
-        rsrs_scores = self.calculate_rsrs_score(high_prices, low_prices)
+        rsrs_result = self.calculate_rsrs_score(high_prices, low_prices)
+        rsrs_scores = rsrs_result['rsrs_scores']
         current_rsrs = rsrs_scores.iloc[-1]
 
         if pd.isna(current_rsrs):

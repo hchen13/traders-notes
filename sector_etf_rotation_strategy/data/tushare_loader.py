@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 import os
+from pathlib import Path
 from typing import Optional, Dict
+import warnings
 import pandas as pd
 import tushare as ts
 from dotenv import load_dotenv
@@ -16,6 +18,7 @@ class TushareLoader:
     核心功能：
     1. ETF 数据获取
     2. Benchmark 指数管理（默认：纳斯达克综合指数 IXIC）
+    3. 数据缓存管理
     
     支持的指数：
     - 美股三大指数：纳指(IXIC)、标普500(SPX)、道琼斯(DJI)
@@ -23,6 +26,9 @@ class TushareLoader:
     
     基于tushare官方文档实现
     """
+    
+    # 缓存目录（相对于当前文件的位置）
+    CACHE_DIR = Path(__file__).parent / ".cache"
 
     def __init__(self, token: Optional[str] = None):
         """
@@ -59,6 +65,9 @@ class TushareLoader:
         
         # 设置默认 benchmark 为纳斯达克综合指数
         self.set_benchmark('IXIC')
+        
+        # 创建缓存目录
+        os.makedirs(self.CACHE_DIR, exist_ok=True)
 
         print(f"TushareLoader初始化成功")
 
@@ -99,7 +108,8 @@ class TushareLoader:
                      code: str,
                      start_date: str,
                      end_date: str,
-                     adj: str = 'qfq') -> pd.DataFrame:
+                     adj: str = 'qfq',
+                     caching: bool = False) -> pd.DataFrame:
         """
         获取指定ETF的日线行情
         
@@ -113,6 +123,7 @@ class TushareLoader:
             adj: 复权类型，可选值:
                 - 'qfq': 前复权（默认）
                 - None: 不复权
+            caching: 是否缓存数据（默认False）
         
         Returns:
             pd.DataFrame: 日线行情数据（按时间升序，trade_date 为字符串格式 YYYYMMDD）
@@ -125,6 +136,7 @@ class TushareLoader:
             >>> loader = TushareLoader()
             >>> df = loader.get_etf_daily('513100.SH', '20240101', '20241010')  # 默认前复权
             >>> df_no_adj = loader.get_etf_daily('513100.SH', '20240101', '20241010', adj=None)  # 不复权
+            >>> df_cached = loader.get_etf_daily('513100.SH', '20240101', '20241010', caching=True)  # 缓存数据
         """
         try:
             # 1. 获取不复权数据（使用 fund_daily 而不是 pro_bar）
@@ -137,22 +149,39 @@ class TushareLoader:
             if df is None or df.empty:
                 raise ValueError(f"未找到ETF数据: {code}")
             
-            # 2. 如果需要前复权，获取复权因子并计算
+            # 2. 获取复权因子
+            adj_factors = self.pro.fund_adj(
+                ts_code=code,
+                start_date=start_date,
+                end_date=end_date
+            )
+            
+            if adj_factors is None or adj_factors.empty:
+                raise ValueError(f"未找到复权因子数据: {code}")
+            
+            # 3. 合并复权因子（用于缓存）
+            df_with_adj = df.merge(
+                adj_factors[['trade_date', 'adj_factor']], 
+                on='trade_date', 
+                how='left'
+            )
+            
+            # 4. 如果需要缓存，保存不复权数据 + adj_factor
+            if caching:
+                # 先进行排序和列名统一处理
+                cache_df = self.post_process_ts_candlesticks(df_with_adj.copy())
+                self._save_to_cache(code, cache_df, is_etf=True)
+            
+            # 5. 如果需要前复权，应用复权因子
             if adj == 'qfq':
-                adj_factors = self.pro.fund_adj(
-                    ts_code=code,
-                    start_date=start_date,
-                    end_date=end_date
-                )
-                
-                if adj_factors is None or adj_factors.empty:
-                    raise ValueError(f"未找到复权因子数据: {code}")
-                
                 df = self._apply_qfq(df, adj_factors)
             elif adj is not None:
                 raise ValueError(f"不支持的复权类型: {adj}，仅支持 'qfq' 或 None")
+            else:
+                # 不复权但要包含 adj_factor 列（如果没有缓存的话）
+                df = df_with_adj
             
-            # 3. 后处理（排序、重命名列）
+            # 6. 后处理（排序、重命名列）
             return self.post_process_ts_candlesticks(df)
             
         except Exception as e:
@@ -219,6 +248,133 @@ class TushareLoader:
             df = df.rename(columns={'vol': 'volume'})
 
         return df
+    
+    def _save_to_cache(self, code: str, df: pd.DataFrame, is_etf: bool) -> None:
+        """
+        将数据保存到缓存（合并而非覆盖）
+        
+        对于ETF数据，保存不复权行情 + adj_factor
+        对于Benchmark数据，保存原始行情数据（无adj_factor）
+        
+        Args:
+            code: ETF或指数代码
+            df: 要保存的数据（不复权数据）
+            is_etf: 是否为ETF数据
+        """
+        cache_file = os.path.join(self.CACHE_DIR, f"{code}.csv")
+        
+        # 如果缓存文件已存在，读取并合并
+        if os.path.exists(cache_file):
+            try:
+                existing_df = pd.read_csv(cache_file)
+                # 合并数据：按 trade_date 去重，保留最新的数据
+                merged_df = pd.concat([existing_df, df], ignore_index=True)
+                merged_df = merged_df.drop_duplicates(subset='trade_date', keep='last')
+                # 排序
+                merged_df['_temp_date'] = pd.to_datetime(merged_df['trade_date'], format='%Y%m%d')
+                merged_df = merged_df.sort_values('_temp_date').reset_index(drop=True)
+                merged_df = merged_df.drop('_temp_date', axis=1)
+                df = merged_df
+            except Exception as e:
+                warnings.warn(f"读取缓存文件失败，将覆盖原文件: {e}")
+        
+        # 保存到缓存
+        df.to_csv(cache_file, index=False)
+        print(f"数据已缓存至: {cache_file} (共 {len(df)} 条记录)")
+    
+    def _get_trade_cal(self, start_date: str, end_date: str, exchange: str) -> pd.DataFrame:
+        """
+        获取交易日历
+        
+        Args:
+            start_date: 开始日期 (YYYYMMDD)
+            end_date: 结束日期 (YYYYMMDD)
+            exchange: 交易所代码
+                - 'SSE': 上交所（A股）
+                - 'SZSE': 深交所（A股）
+                - 'NASDAQ': 纳斯达克（美股）
+                - 'NYSE': 纽交所（美股）
+        
+        Returns:
+            pd.DataFrame: 交易日历数据，包含 cal_date 和 is_open 字段
+        """
+        try:
+            df = self.pro.trade_cal(
+                exchange=exchange,
+                start_date=start_date,
+                end_date=end_date
+            )
+            return df
+        except Exception as e:
+            raise ValueError(f"获取交易日历失败: {exchange}, 错误: {e}")
+    
+    def _validate_cache_completeness(self, 
+                                     cached_dates: list, 
+                                     start_date: str, 
+                                     end_date: str, 
+                                     code: str) -> None:
+        """
+        验证缓存数据完整性（仅检查起止日期）
+        
+        检查策略：
+        1. 判断资产类型（A股/美股）
+        2. 获取对应市场的交易日历
+        3. 检查 start_date 和 end_date 是否为交易日
+        4. 检查缓存数据是否包含这两个交易日（如果是交易日）
+        5. 如果不完整，发出警告
+        
+        Args:
+            cached_dates: 缓存中的日期列表（字符串格式 YYYYMMDD）
+            start_date: 请求的开始日期 (YYYYMMDD)
+            end_date: 请求的结束日期 (YYYYMMDD)
+            code: 资产代码（用于判断市场）
+        """
+        try:
+            # 判断交易所
+            if code in ['IXIC', 'SPX', 'DJI']:
+                # 美股指数
+                exchange = 'NASDAQ'
+            elif code.endswith('.SH') or code.endswith('.SZ'):
+                # A股
+                exchange = 'SSE'
+            else:
+                # 默认使用SSE
+                exchange = 'SSE'
+            
+            # 获取交易日历（扩展查询范围以确保包含起止日期）
+            start_check = (pd.to_datetime(start_date, format='%Y%m%d') - timedelta(days=7)).strftime('%Y%m%d')
+            end_check = (pd.to_datetime(end_date, format='%Y%m%d') + timedelta(days=7)).strftime('%Y%m%d')
+            
+            trade_cal = self._get_trade_cal(start_check, end_check, exchange)
+            
+            # 筛选出开市的交易日
+            trade_days = trade_cal[trade_cal['is_open'] == 1]['cal_date'].tolist()
+            trade_days_set = set(trade_days)
+            
+            # 检查起止日期
+            missing_dates = []
+            
+            # 检查 start_date
+            if start_date in trade_days_set:
+                if start_date not in cached_dates:
+                    missing_dates.append(start_date)
+            
+            # 检查 end_date
+            if end_date in trade_days_set:
+                if end_date not in cached_dates:
+                    missing_dates.append(end_date)
+            
+            # 如果有缺失，发出警告
+            if missing_dates:
+                warnings.warn(
+                    f"缓存数据不完整 ({code}): 缺少以下交易日 {missing_dates}。"
+                    f"建议使用 get 方法重新获取数据。",
+                    UserWarning
+                )
+        
+        except Exception as e:
+            # 交易日历验证失败时，仅发出警告，不阻止数据加载
+            warnings.warn(f"交易日历验证失败: {e}", UserWarning)
 
     def set_benchmark(self, code: str) -> None:
         """
@@ -280,13 +436,15 @@ class TushareLoader:
 
     def get_benchmark_daily(self,
                            start_date: str,
-                           end_date: str) -> pd.DataFrame:
+                           end_date: str,
+                           caching: bool = False) -> pd.DataFrame:
         """
         获取 benchmark 指数的日线行情
         
         Args:
             start_date: 开始日期 (YYYYMMDD)
             end_date: 结束日期 (YYYYMMDD)
+            caching: 是否缓存数据（默认False）
         
         Returns:
             pd.DataFrame: 日线行情数据
@@ -298,15 +456,163 @@ class TushareLoader:
             >>> loader = TushareLoader()
             >>> df = loader.get_benchmark_daily('20240101', '20241010')
             >>> print(len(df))
+            >>> df_cached = loader.get_benchmark_daily('20240101', '20241010', caching=True)
         """
         if self._benchmark_code is None:
             raise ValueError("未设置 benchmark，请先调用 set_benchmark()")
         
-        return self._index_helper.get_index_daily(
+        df = self._index_helper.get_index_daily(
             self._benchmark_code,
             start_date,
             end_date
         )
+        
+        # 如果需要缓存，保存数据
+        if caching:
+            self._save_to_cache(self._benchmark_code, df, is_etf=False)
+        
+        return df
+    
+    def load_etf_daily(self,
+                      code: str,
+                      start_date: str,
+                      end_date: str,
+                      adj: str = 'qfq') -> pd.DataFrame:
+        """
+        从缓存加载ETF数据
+        
+        Args:
+            code: ETF代码（如 '513100.SH'）
+            start_date: 开始日期 (YYYYMMDD)
+            end_date: 结束日期 (YYYYMMDD)
+            adj: 复权类型，可选值:
+                - 'qfq': 前复权（默认）
+                - None: 不复权
+        
+        Returns:
+            pd.DataFrame: 日线行情数据（按时间升序）
+        
+        Raises:
+            FileNotFoundError: 缓存文件不存在
+            ValueError: 复权类型不支持
+        
+        Examples:
+            >>> loader = TushareLoader()
+            >>> # 先缓存数据
+            >>> loader.get_etf_daily('513100.SH', '20240101', '20241010', caching=True)
+            >>> # 从缓存加载
+            >>> df = loader.load_etf_daily('513100.SH', '20240101', '20241010')
+        """
+        cache_file = os.path.join(self.CACHE_DIR, f"{code}.csv")
+        
+        # 检查缓存文件是否存在
+        if not os.path.exists(cache_file):
+            raise FileNotFoundError(
+                f"缓存文件不存在: {cache_file}\n"
+                f"请先使用 get_etf_daily(code='{code}', caching=True) 缓存数据"
+            )
+        
+        # 读取缓存数据
+        try:
+            df = pd.read_csv(cache_file)
+        except Exception as e:
+            raise Exception(f"读取缓存文件失败: {cache_file}, 错误: {e}")
+        
+        # 筛选日期区间
+        df_filtered = df[
+            (df['trade_date'] >= start_date) & 
+            (df['trade_date'] <= end_date)
+        ].copy()
+        
+        if df_filtered.empty:
+            raise ValueError(f"缓存中没有 {start_date} 到 {end_date} 区间的数据")
+        
+        # 验证数据完整性（仅检查起止日期）
+        cached_dates = set(df_filtered['trade_date'].tolist())
+        self._validate_cache_completeness(cached_dates, start_date, end_date, code)
+        
+        # 如果需要前复权
+        if adj == 'qfq':
+            # 检查是否有 adj_factor 列
+            if 'adj_factor' not in df_filtered.columns:
+                raise ValueError(f"缓存数据中缺少 adj_factor 列，无法进行前复权")
+            
+            # 获取基准复权因子（最新日期的adj_factor）
+            base_adj_factor = df_filtered.iloc[-1]['adj_factor']
+            
+            # 应用前复权
+            price_columns = ['open', 'high', 'low', 'close', 'pre_close']
+            for col in price_columns:
+                if col in df_filtered.columns:
+                    df_filtered[col] = df_filtered[col] * df_filtered['adj_factor'] / base_adj_factor
+            
+            # 重新计算涨跌额和涨跌幅
+            df_filtered['change'] = df_filtered['close'] - df_filtered['pre_close']
+            df_filtered['pct_chg'] = df_filtered['change'] / df_filtered['pre_close'] * 100
+            
+            # 删除 adj_factor 列
+            df_filtered = df_filtered.drop('adj_factor', axis=1)
+        elif adj is not None:
+            raise ValueError(f"不支持的复权类型: {adj}，仅支持 'qfq' 或 None")
+        
+        return df_filtered.reset_index(drop=True)
+    
+    def load_benchmark_daily(self,
+                            start_date: str,
+                            end_date: str) -> pd.DataFrame:
+        """
+        从缓存加载benchmark数据
+        
+        Args:
+            start_date: 开始日期 (YYYYMMDD)
+            end_date: 结束日期 (YYYYMMDD)
+        
+        Returns:
+            pd.DataFrame: 日线行情数据
+        
+        Raises:
+            ValueError: 未设置 benchmark
+            FileNotFoundError: 缓存文件不存在
+        
+        Examples:
+            >>> loader = TushareLoader()
+            >>> # 先缓存数据
+            >>> loader.get_benchmark_daily('20240101', '20241010', caching=True)
+            >>> # 从缓存加载
+            >>> df = loader.load_benchmark_daily('20240101', '20241010')
+        """
+        if self._benchmark_code is None:
+            raise ValueError("未设置 benchmark，请先调用 set_benchmark()")
+        
+        cache_file = os.path.join(self.CACHE_DIR, f"{self._benchmark_code}.csv")
+        
+        # 检查缓存文件是否存在
+        if not os.path.exists(cache_file):
+            raise FileNotFoundError(
+                f"缓存文件不存在: {cache_file}\n"
+                f"请先使用 get_benchmark_daily(caching=True) 缓存数据"
+            )
+        
+        # 读取缓存数据
+        try:
+            df = pd.read_csv(cache_file)
+        except Exception as e:
+            raise Exception(f"读取缓存文件失败: {cache_file}, 错误: {e}")
+        
+        # 筛选日期区间
+        df_filtered = df[
+            (df['trade_date'] >= start_date) & 
+            (df['trade_date'] <= end_date)
+        ].copy()
+        
+        if df_filtered.empty:
+            raise ValueError(f"缓存中没有 {start_date} 到 {end_date} 区间的数据")
+        
+        # 验证数据完整性（仅检查起止日期）
+        cached_dates = set(df_filtered['trade_date'].tolist())
+        self._validate_cache_completeness(cached_dates, start_date, end_date, self._benchmark_code)
+        
+        return df_filtered.reset_index(drop=True)
 
 
 if __name__ == '__main__':
@@ -389,6 +695,82 @@ if __name__ == '__main__':
         print(f"  当前Benchmark: {info['name']}")
     except Exception as e:
         print(f"  切换失败: {e}")
+    
+    # 示例5: 数据缓存功能
+    print("\n=== 示例5: 数据缓存功能 ===")
+    
+    # 5.1: 缓存ETF数据
+    print("\n5.1 缓存ETF数据:")
+    try:
+        # 获取并缓存前15天的数据
+        cache_start = (datetime.now() - timedelta(days=15)).strftime('%Y%m%d')
+        cache_end = datetime.now().strftime('%Y%m%d')
+        
+        print(f"  获取并缓存数据: {cache_start} 到 {cache_end}")
+        df = loader.get_etf_daily(test_etf_code, cache_start, cache_end, caching=True)
+        print(f"  获取到 {len(df)} 条数据")
+        
+        # 再次获取并缓存前20天的数据（测试缓存合并）
+        cache_start_2 = (datetime.now() - timedelta(days=20)).strftime('%Y%m%d')
+        print(f"\n  获取并缓存更多数据: {cache_start_2} 到 {cache_end} (测试缓存合并)")
+        df2 = loader.get_etf_daily(test_etf_code, cache_start_2, cache_end, caching=True)
+        print(f"  获取到 {len(df2)} 条数据")
+        
+    except Exception as e:
+        print(f"  缓存失败: {e}")
+    
+    # 5.2: 缓存Benchmark数据
+    print("\n5.2 缓存Benchmark数据:")
+    try:
+        print(f"  获取并缓存Benchmark数据: {cache_start} 到 {cache_end}")
+        df = loader.get_benchmark_daily(cache_start, cache_end, caching=True)
+        print(f"  获取到 {len(df)} 条数据")
+    except Exception as e:
+        print(f"  缓存失败: {e}")
+    
+    # 示例6: 从缓存加载数据
+    print("\n=== 示例6: 从缓存加载数据 ===")
+    
+    # 6.1: 加载ETF缓存数据
+    print("\n6.1 从缓存加载ETF数据:")
+    try:
+        load_start = (datetime.now() - timedelta(days=10)).strftime('%Y%m%d')
+        load_end = (datetime.now() - timedelta(days=5)).strftime('%Y%m%d')
+        
+        print(f"  从缓存加载: {load_start} 到 {load_end}")
+        df = loader.load_etf_daily(test_etf_code, load_start, load_end)
+        print(f"  加载成功: {len(df)} 条数据")
+        print(f"  日期范围: {df.iloc[0]['trade_date']} 到 {df.iloc[-1]['trade_date']}")
+    except FileNotFoundError as e:
+        print(f"  文件不存在: {e}")
+    except Exception as e:
+        print(f"  加载失败: {e}")
+    
+    # 6.2: 加载Benchmark缓存数据
+    print("\n6.2 从缓存加载Benchmark数据:")
+    try:
+        print(f"  从缓存加载: {load_start} 到 {load_end}")
+        df = loader.load_benchmark_daily(load_start, load_end)
+        print(f"  加载成功: {len(df)} 条数据")
+        print(f"  日期范围: {df.iloc[0]['trade_date']} 到 {df.iloc[-1]['trade_date']}")
+    except FileNotFoundError as e:
+        print(f"  文件不存在: {e}")
+    except Exception as e:
+        print(f"  加载失败: {e}")
+    
+    # 6.3: 测试数据完整性验证（尝试加载超出缓存范围的数据）
+    print("\n6.3 测试数据完整性验证:")
+    try:
+        future_start = (datetime.now() - timedelta(days=25)).strftime('%Y%m%d')
+        future_end = (datetime.now() - timedelta(days=23)).strftime('%Y%m%d')
+        
+        print(f"  尝试加载超出缓存范围的数据: {future_start} 到 {future_end}")
+        df = loader.load_etf_daily(test_etf_code, future_start, future_end)
+        print(f"  加载成功: {len(df)} 条数据（可能会有警告）")
+    except ValueError as e:
+        print(f"  数据不完整: {e}")
+    except Exception as e:
+        print(f"  加载失败: {e}")
     
     print("\n" + "=" * 80)
     print("示例完成")

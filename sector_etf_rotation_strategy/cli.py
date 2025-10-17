@@ -21,6 +21,7 @@ from sector_etf_rotation_strategy import (
     StrategyRunner,
     SignalGenerator
 )
+from sector_etf_rotation_strategy.utils import CacheManager
 
 
 def init_components(config_file='etf_pool.csv'):
@@ -147,6 +148,157 @@ def cmd_backtest(args):
         sys.exit(1)
 
 
+def cmd_cache(args):
+    """缓存数据"""
+    print("初始化数据加载器...")
+    loader = TushareLoader()
+    cache_mgr = CacheManager(loader)
+    
+    if args.action == 'clear':
+        print("\n清空缓存数据...\n")
+        
+        import shutil
+        cache_dir = loader.CACHE_DIR
+        
+        try:
+            if os.path.exists(cache_dir):
+                # 显示要删除的文件
+                cache_files = os.listdir(cache_dir)
+                
+                if not cache_files:
+                    print(f"缓存目录为空，无需清理")
+                    return
+                
+                print(f"找到 {len(cache_files)} 个缓存文件:")
+                for f in sorted(cache_files)[:10]:  # 显示前10个
+                    cache_file = os.path.join(cache_dir, f)
+                    size_kb = os.path.getsize(cache_file) / 1024
+                    print(f"  - {f} ({size_kb:.1f}KB)")
+                
+                if len(cache_files) > 10:
+                    print(f"  ... 和 {len(cache_files) - 10} 个其他文件")
+                
+                # 确认删除
+                if not args.force:
+                    confirm = input(f"\n确认删除所有 {len(cache_files)} 个缓存文件? (yes/no): ")
+                    if confirm.lower() != 'yes':
+                        print("已取消")
+                        return
+                
+                # 删除缓存目录
+                shutil.rmtree(cache_dir)
+                os.makedirs(cache_dir, exist_ok=True)
+                
+                print(f"\n✓ 缓存已清空")
+                print(f"  已删除 {len(cache_files)} 个文件")
+                print(f"  缓存目录: {cache_dir}")
+            else:
+                print(f"缓存目录不存在: {cache_dir}")
+        
+        except Exception as e:
+            print(f"❌ 清空缓存失败: {e}")
+            import traceback
+            traceback.print_exc()
+            sys.exit(1)
+    
+    elif args.action == 'etf':
+        if not args.code:
+            print("❌ 请提供ETF代码")
+            sys.exit(1)
+        
+        print(f"\n缓存ETF {args.code} 的完整历史数据...\n")
+        
+        try:
+            result = cache_mgr.cache_etf_history(args.code, show_progress=True, force=args.force)
+            
+            if result['status'] == 'success':
+                print(f"\n✓ 缓存成功")
+                print(f"  代码: {result['code']}")
+                print(f"  记录数: {result['total_records']}")
+                print(f"  日期范围: {result['date_range'][0]} 至 {result['date_range'][1]}")
+            elif result['status'] == 'uptodate':
+                print(f"\n↑ 数据已是最新")
+                print(f"  代码: {result['code']}")
+                print(f"  记录数: {result['total_records']}")
+                print(f"  日期范围: {result['date_range'][0]} 至 {result['date_range'][1]}")
+            else:
+                print(f"\n❌ 缓存失败: {result['error']}")
+                sys.exit(1)
+        
+        except Exception as e:
+            print(f"❌ 缓存失败: {e}")
+            import traceback
+            traceback.print_exc()
+            sys.exit(1)
+    
+    elif args.action == 'etf-pool':
+        print("\n缓存ETF池的完整历史数据...\n")
+        
+        try:
+            # 读取ETF池
+            pool_manager = EtfPoolManager(loader, args.config)
+            # pool 是 List[Dict]，每个字典有 etf_code, etf_name 等字段
+            etf_codes = [etf['etf_code'] for etf in pool_manager.pool]
+            
+            print(f"找到 {len(etf_codes)} 个ETF\n")
+            
+            results = cache_mgr.cache_etf_pool(etf_codes, show_progress=True, force=args.force)
+            
+            # 统计结果
+            success_count = sum(1 for r in results.values() if r['status'] in ['success', 'uptodate'])
+            error_count = sum(1 for r in results.values() if r['status'] == 'error')
+            total_records = sum(r['total_records'] for r in results.values())
+            
+            print(f"\n{'='*60}")
+            print(f"缓存完成统计:")
+            print(f"  成功/已更新: {success_count}/{len(etf_codes)}")
+            if error_count > 0:
+                print(f"  失败: {error_count}")
+            print(f"  总记录数: {total_records:,}")
+            print(f"{'='*60}")
+            
+            # 显示失败的ETF
+            if error_count > 0:
+                print(f"\n⚠ 缓存失败的ETF:")
+                for code, result in results.items():
+                    if result['status'] == 'error':
+                        print(f"  - {code}: {result['error']}")
+        
+        except Exception as e:
+            print(f"❌ 缓存失败: {e}")
+            import traceback
+            traceback.print_exc()
+            sys.exit(1)
+    
+    elif args.action == 'benchmark':
+        benchmark_code = args.code if args.code else 'IXIC'
+        
+        print(f"\n缓存Benchmark {benchmark_code} 的完整历史数据...\n")
+        
+        try:
+            result = cache_mgr.cache_benchmark_history(benchmark_code, show_progress=True, force=args.force)
+            
+            if result['status'] == 'success':
+                print(f"\n✓ 缓存成功")
+                print(f"  代码: {result['code']}")
+                print(f"  记录数: {result['total_records']}")
+                print(f"  日期范围: {result['date_range'][0]} 至 {result['date_range'][1]}")
+            elif result['status'] == 'uptodate':
+                print(f"\n↑ 数据已是最新")
+                print(f"  代码: {result['code']}")
+                print(f"  记录数: {result['total_records']}")
+                print(f"  日期范围: {result['date_range'][0]} 至 {result['date_range'][1]}")
+            else:
+                print(f"\n❌ 缓存失败: {result['error']}")
+                sys.exit(1)
+        
+        except Exception as e:
+            print(f"❌ 缓存失败: {e}")
+            import traceback
+            traceback.print_exc()
+            sys.exit(1)
+
+
 def main():
     """主函数"""
     parser = argparse.ArgumentParser(
@@ -186,6 +338,27 @@ def main():
   
   # 执行回测并导出
   python cli.py backtest --start 20240901 --end 20240930 --export backtest_sep
+  
+  # 缓存单个ETF的完整历史
+  python cli.py cache etf --code 513110.SH
+  
+  # 缓存ETF池的完整历史
+  python cli.py cache etf-pool
+  
+  # 强制重新缓存ETF池（忽略日期检查）
+  python cli.py cache etf-pool --force
+  
+  # 缓存Benchmark数据
+  python cli.py cache benchmark
+  
+  # 缓存指定Benchmark
+  python cli.py cache benchmark --code SPX
+  
+  # 清空所有缓存
+  python cli.py cache clear
+  
+  # 强制清空所有缓存（不需要确认）
+  python cli.py cache clear --force
         """
     )
     
@@ -220,6 +393,14 @@ def main():
     backtest_parser.add_argument('--export', help='导出文件前缀')
     backtest_parser.add_argument('--config', default='etf_pool.csv', help='ETF池配置文件')
     
+    # cache 子命令
+    cache_parser = subparsers.add_parser('cache', help='缓存数据')
+    cache_parser.add_argument('action', choices=['clear', 'etf', 'etf-pool', 'benchmark'],
+                              help='缓存类型')
+    cache_parser.add_argument('--code', help='特定ETF代码或Benchmark代码（用于etf/benchmark）')
+    cache_parser.add_argument('--force', action='store_true', help='强制缓存，不检查日期')
+    cache_parser.add_argument('--config', default='etf_pool.csv', help='ETF池配置文件')
+    
     args = parser.parse_args()
     
     if not args.command:
@@ -233,6 +414,8 @@ def main():
         cmd_pool(args)
     elif args.command == 'backtest':
         cmd_backtest(args)
+    elif args.command == 'cache':
+        cmd_cache(args)
 
 
 if __name__ == '__main__':

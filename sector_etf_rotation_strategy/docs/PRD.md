@@ -983,13 +983,13 @@ fig2 = vis_engine.create_multi_etf_comparison(etf_data_dict, mode="normalized")
 fig2.show()
 
 # 3. RSRS择时分析
-rsrs_result = rsrs_scorer.calculate_rsrs_score(index_data)
+rsrs_result = rsrs_scorer.calculate_rsrs_score(index_data['high'], index_data['low'])
 fig3 = vis_engine.create_rsrs_analysis_dashboard(
     index_data=index_data,
-    rsrs_scores=rsrs_result['scores'],
-    signals=rsrs_result['signals'],
-    slope_series=rsrs_result['slopes'],
-    r2_series=rsrs_result['r2s']
+    rsrs_scores=rsrs_result['rsrs_scores'],
+    signals=rsrs_result['rsrs_scores'],  # 需要基于RSRS得分生成信号
+    slope_series=rsrs_result['betas'],
+    r2_series=rsrs_result['r_squareds']
 )
 fig3.show()
 

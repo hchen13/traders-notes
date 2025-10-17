@@ -420,10 +420,11 @@ class InteractiveTest:
             )
             
             # 计算RSRS得分序列（使用ETF数据）
-            rsrs_scores = rsrs_scorer.calculate_rsrs_score(
+            rsrs_result = rsrs_scorer.calculate_rsrs_score(
                 high_prices=etf_data['high'],
                 low_prices=etf_data['low']
             )
+            rsrs_scores = rsrs_result['rsrs_scores']
             
             # 生成交易信号序列（基于RSRS得分和阈值简化计算）
             signals_list = []
@@ -439,27 +440,12 @@ class InteractiveTest:
             
             signals = pd.Series(signals_list, index=rsrs_scores.index)
             
-            # 获取斜率和R²（重新计算以便可视化）
-            slopes = []
-            r2s = []
-            for i in range(17, len(etf_data)):
-                window_data = etf_data.iloc[i-17:i+1]
-                x = window_data['low'].values.reshape(-1, 1)
-                y = window_data['high'].values
-                lr = LinearRegression()
-                lr.fit(x, y)
-                slopes.append(lr.coef_[0])
-                r2s.append(lr.score(x, y))
-            
-            # 补齐前面的NaN
-            slopes = pd.Series([np.nan] * 17 + slopes, index=etf_data.index)
-            r2s = pd.Series([np.nan] * 17 + r2s, index=etf_data.index)
-            
+            # 使用RSRS计算结果中的斜率和R²（无需重新计算）
             result = {
                 'scores': rsrs_scores,
                 'signals': signals,
-                'slopes': slopes,
-                'r2s': r2s
+                'slopes': rsrs_result['betas'],
+                'r2s': rsrs_result['r_squareds']
             }
             
             print(f"✅ RSRS计算完成！")

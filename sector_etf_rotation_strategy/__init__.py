@@ -27,6 +27,9 @@ from .backtest.backtester import Backtester
 # 可视化模块
 from .visualization.visualization_engine import VisualizationEngine
 
+# 工具模块
+from .utils.cache_manager import CacheManager
+
 __all__ = [
     # 数据
     'TushareLoader',
@@ -46,5 +49,8 @@ __all__ = [
     
     # 可视化
     'VisualizationEngine',
+    
+    # 工具
+    'CacheManager',
 ]
 

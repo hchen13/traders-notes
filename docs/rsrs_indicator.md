@@ -827,7 +827,22 @@ ma_before = MA(close, 20)[-4]   # 前三日的MA(20)
 
 ```python
 def calculate_rsrs_score(self, high_prices, low_prices):
-    """计算RSRS得分序列（右偏标准分版本）"""
+    """计算RSRS得分序列（右偏标准分版本）
+
+    📝 **重要更新**：2025年重构后，该方法现在返回包含来源变量的字典：
+
+    ```python
+    result = rsrs.calculate_rsrs_score(high_prices, low_prices)
+
+    # 获取各种序列
+    rsrs_scores = result['rsrs_scores']  # 最终RSRS得分序列
+    z_scores = result['z_scores']       # Z-score标准化序列
+    r_squareds = result['r_squareds']   # R²拟合度序列
+    betas = result['betas']             # OLS回归斜率序列
+    ```
+
+    这个改进提供了完整的计算过程透明度，便于调试和分析。
+    """
     slopes = []
     r_squareds = []
 
@@ -848,11 +863,16 @@ def calculate_rsrs_score(self, high_prices, low_prices):
 
     # 计算Z-score
     zscore_series = self._calculate_zscore(slope_series, self.zscore_window)
-    
+
     # 右偏标准分 = Z-score × R² × β
     rsrs_scores = zscore_series * r_squared_series * slope_series
 
-    return rsrs_scores
+    return {
+        'rsrs_scores': rsrs_scores,
+        'z_scores': zscore_series,
+        'r_squareds': r_squared_series,
+        'betas': slope_series
+    }
 ```
 
 #### 优先级2：修正卖出信号逻辑（中）
@@ -860,7 +880,8 @@ def calculate_rsrs_score(self, high_prices, low_prices):
 ```python
 def generate_signal(self, close_prices, high_prices, low_prices):
     """生成择时信号"""
-    rsrs_scores = self.calculate_rsrs_score(high_prices, low_prices)
+    result = self.calculate_rsrs_score(high_prices, low_prices)
+    rsrs_scores = result['rsrs_scores']
     current_rsrs = rsrs_scores.iloc[-1]
 
     if pd.isna(current_rsrs):
