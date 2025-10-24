@@ -189,7 +189,7 @@ class TestVisualizationEngine:
         """测试RSRS分析仪表盘"""
         vis_engine = VisualizationEngine()
         fig = vis_engine.create_rsrs_analysis_dashboard(
-            index_data=sample_etf_data,
+            price_data=sample_etf_data,
             rsrs_scores=sample_rsrs_data['scores'],
             signals=sample_rsrs_data['signals'],
             slope_series=sample_rsrs_data['slopes'],

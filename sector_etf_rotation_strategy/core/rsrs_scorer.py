@@ -45,6 +45,7 @@ class RsrsScorer:
         ma_window: int = 20,
         ma_diff_days: int = 5,
         threshold: float = 0.7,
+        min_periods: int = None,
     ):
         """
         初始化RSRS择时器
@@ -56,6 +57,8 @@ class RsrsScorer:
             ma_window: 均线窗口（默认20）
             ma_diff_days: 均线比较天数（默认5）
             threshold: 信号阈值（默认0.7）
+            min_periods: Z-score计算的最小周期数。None表示使用zscore_window（标准实现），
+                        1表示立即开始计算（当前默认行为，保持向后兼容）
         """
         if indicator_type not in ["modified", "right_skew"]:
             raise ValueError("indicator_type必须为'modified'或'right_skew'")
@@ -64,12 +67,20 @@ class RsrsScorer:
         if ma_diff_days <= 0 or threshold <= 0:
             raise ValueError("均线比较天数和阈值必须为正数")
 
+        # 设置min_periods，保持向后兼容性
+        if min_periods is None:
+            # 保持向后兼容：默认使用1（立即开始计算）
+            min_periods = 1
+        elif min_periods < 0:
+            raise ValueError("min_periods必须为非负数")
+
         self.indicator_type = indicator_type
         self.rsrs_window = rsrs_window
         self.zscore_window = zscore_window
         self.ma_window = ma_window
         self.ma_diff_days = ma_diff_days
         self.threshold = threshold
+        self.min_periods = min_periods
 
     def _ols_regression(self, x: np.ndarray, y: np.ndarray) -> Tuple[float, float]:
         """
@@ -82,11 +93,26 @@ class RsrsScorer:
         Returns:
             Tuple[float, float]: (斜率, R²)
         """
-        x = x.reshape(-1, 1)
+        # 检查并处理NaN值
+        valid_mask = ~(np.isnan(x) | np.isnan(y))
+
+        if not valid_mask.any():
+            # 如果没有有效数据，返回NaN
+            return np.nan, np.nan
+
+        if valid_mask.sum() < 2:
+            # 如果有效数据点少于2个，无法进行回归，返回NaN
+            return np.nan, np.nan
+
+        # 过滤掉NaN值
+        x_clean = x[valid_mask]
+        y_clean = y[valid_mask]
+
+        x = x_clean.reshape(-1, 1)
         lr = LinearRegression()
-        lr.fit(x, y)
+        lr.fit(x, y_clean)
         slope = lr.coef_[0]
-        r_squared = lr.score(x, y)
+        r_squared = lr.score(x, y_clean)
         return slope, r_squared
 
     def _calculate_zscore(self, series: pd.Series, window: int) -> pd.Series:
@@ -104,8 +130,11 @@ class RsrsScorer:
         """
         # 使用实际可用的数据窗口（如果数据不足window天）
         actual_window = min(window, len(series))
-        rolling_mean = series.rolling(window=actual_window, min_periods=1).mean()
-        rolling_std = series.rolling(window=actual_window, min_periods=1).std()
+        # 使用配置的min_periods参数
+        actual_min_periods = min(self.min_periods, actual_window)
+
+        rolling_mean = series.rolling(window=actual_window, min_periods=actual_min_periods).mean()
+        rolling_std = series.rolling(window=actual_window, min_periods=actual_min_periods).std()
 
         # 避免除以0
         rolling_std = rolling_std.replace(0, np.nan)
@@ -209,33 +238,74 @@ class RsrsScorer:
         Raises:
             ValueError: 数据不足时
         """
-        min_required = max(self.rsrs_window, self.ma_window + self.ma_diff_days)
+        # 计算RSRS得分
+        rsrs_result = self.calculate_rsrs_score(high_prices, low_prices)
+        rsrs_scores = rsrs_result['rsrs_scores']
+
+        # 使用新的批量方法生成信号序列，取最后一个
+        signals = self.generate_signals(rsrs_scores, close_prices)
+
+        return signals.iloc[-1]
+
+    def generate_signals(
+        self,
+        rsrs_scores: pd.Series,
+        close_prices: pd.Series
+    ) -> pd.Series:
+        """
+        基于RSRS得分序列和收盘价序列生成交易信号序列
+
+        这个方法将信号生成逻辑抽象出来，可以批量生成信号序列，
+        避免重复计算RSRS得分
+
+        Args:
+            rsrs_scores: RSRS得分序列
+            close_prices: 收盘价序列
+
+        Returns:
+            pd.Series: 交易信号序列，索引与输入序列一致
+
+        Raises:
+            ValueError: 数据长度不匹配时
+        """
+        if len(rsrs_scores) != len(close_prices):
+            raise ValueError("RSRS得分序列和收盘价序列长度必须相同")
+
+        min_required = self.ma_window + self.ma_diff_days
         if len(close_prices) < min_required:
             raise ValueError(
                 f"数据不足：需要至少 {min_required} 天数据，"
                 f"当前只有 {len(close_prices)} 天"
             )
 
-        # 计算RSRS得分
-        rsrs_result = self.calculate_rsrs_score(high_prices, low_prices)
-        rsrs_scores = rsrs_result['rsrs_scores']
-        current_rsrs = rsrs_scores.iloc[-1]
+        # 预计算均线
+        ma_series = close_prices.rolling(window=self.ma_window).mean()
 
-        if pd.isna(current_rsrs):
-            return "KEEP"
+        signals = []
 
-        # 计算均线信号
-        today_ma = close_prices.iloc[-self.ma_window :].mean()
-        before_ma = close_prices.iloc[
-            -(self.ma_window + self.ma_diff_days) : -self.ma_diff_days
-        ].mean()
+        for i in range(len(close_prices)):
+            if i < min_required - 1:
+                # 前面数据不足，使用KEEP
+                signals.append("KEEP")
+                continue
 
-        # 买入：双重确认（RSRS + 均线）
-        if current_rsrs > self.threshold and today_ma > before_ma:
-            return "BUY"
-        # 卖出：单一确认（仅RSRS，快速止损）
-        elif current_rsrs < -self.threshold:
-            return "SELL"
-        else:
-            return "KEEP"
+            current_rsrs = rsrs_scores.iloc[i]
+
+            if pd.isna(current_rsrs):
+                signals.append("KEEP")
+                continue
+
+            # 获取当前均线和之前均线
+            current_ma = ma_series.iloc[i]
+            before_ma = ma_series.iloc[i - self.ma_diff_days]
+
+            # 生成信号
+            if current_rsrs > self.threshold and current_ma > before_ma:
+                signals.append("BUY")
+            elif current_rsrs < -self.threshold:
+                signals.append("SELL")
+            else:
+                signals.append("KEEP")
+
+        return pd.Series(signals, index=close_prices.index)
 

@@ -461,7 +461,7 @@ class InteractiveTest:
                     pass
             
             fig = self.vis_engine.create_rsrs_analysis_dashboard(
-                index_data=etf_data,  # 使用ETF数据而非指数数据
+                price_data=etf_data,  # 使用ETF数据
                 rsrs_scores=result['scores'],
                 signals=result['signals'],
                 slope_series=result['slopes'],

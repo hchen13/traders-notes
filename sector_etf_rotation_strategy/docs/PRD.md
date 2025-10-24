@@ -493,16 +493,16 @@ class VisualizationEngine:
         """
         
     def create_rsrs_analysis_dashboard(self,
-                                       index_data: pd.DataFrame,
+                                       price_data: pd.DataFrame,
                                        rsrs_scores: pd.Series,
                                        signals: pd.Series,
                                        slope_series: pd.Series,
                                        r2_series: pd.Series) -> go.Figure:
         """
         创建RSRS择时分析仪表盘
-        
+
         Args:
-            index_data: 指数OHLC数据
+            price_data: 价格OHLCV数据（ETF或指数）
             rsrs_scores: RSRS得分序列
             signals: 交易信号序列（BUY/SELL/KEEP）
             slope_series: 斜率序列
@@ -659,7 +659,7 @@ fig.update_layout(
 **实现示例**：
 ```python
 fig = vis_engine.create_rsrs_analysis_dashboard(
-    index_data=df_index,
+    price_data=df_price,  # ETF或指数价格数据
     rsrs_scores=rsrs_scores,
     signals=signals,
     slope_series=slopes,
@@ -983,9 +983,9 @@ fig2 = vis_engine.create_multi_etf_comparison(etf_data_dict, mode="normalized")
 fig2.show()
 
 # 3. RSRS择时分析
-rsrs_result = rsrs_scorer.calculate_rsrs_score(index_data['high'], index_data['low'])
+rsrs_result = rsrs_scorer.calculate_rsrs_score(price_data['high'], price_data['low'])
 fig3 = vis_engine.create_rsrs_analysis_dashboard(
-    index_data=index_data,
+    price_data=price_data,  # ETF或指数价格数据
     rsrs_scores=rsrs_result['rsrs_scores'],
     signals=rsrs_result['rsrs_scores'],  # 需要基于RSRS得分生成信号
     slope_series=rsrs_result['betas'],

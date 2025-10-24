@@ -72,7 +72,7 @@ class StrategyRunner:
     ) -> Dict:
         """
         执行单日策略
-        
+
         流程：
         1. 获取ETF池中所有ETF的历史数据
         2. 过滤数据不足的ETF（<25天）
@@ -80,11 +80,11 @@ class StrategyRunner:
         4. 选出得分最高的ETF
         5. 计算RSRS择时信号
         6. 根据信号决策并生成结果
-        
+
         Args:
             date: 交易日期 (YYYYMMDD格式)
             lookback_days: 回溯天数（获取历史数据用于计算指标）
-            
+
         Returns:
             Dict: {
                 'date': str,                    # 交易日期
@@ -100,12 +100,12 @@ class StrategyRunner:
         # 计算开始日期（向前回溯lookback_days天）
         date_obj = datetime.strptime(date, '%Y%m%d')
         start_date = (date_obj - timedelta(days=lookback_days)).strftime('%Y%m%d')
-        
+
         # 1. 获取所有ETF的数据
         etf_codes = self.pool_manager.get_etf_codes()
         etf_names = self.pool_manager.get_etf_names()
         etf_data_dict = {}
-        
+
         for code in etf_codes:
             try:
                 df = self.loader.get_etf_daily(code, start_date, date)
@@ -114,44 +114,73 @@ class StrategyRunner:
             except Exception as e:
                 # 数据获取失败，跳过该ETF
                 continue
-        
+
         if not etf_data_dict:
             raise ValueError(f"未能获取任何ETF数据（日期: {date}）")
-        
+
+        # 获取基准指数数据
+        benchmark_df = self.loader.get_benchmark_daily(start_date, date)
+
+        # 使用纯计算方法进行策略计算
+        return self._calculate_strategy_signals(
+            date=date,
+            etf_data_dict=etf_data_dict,
+            etf_names=etf_names,
+            benchmark_df=benchmark_df
+        )
+
+    def _calculate_strategy_signals(
+        self,
+        date: str,
+        etf_data_dict: Dict[str, pd.DataFrame],
+        etf_names: Dict[str, str],
+        benchmark_df: pd.DataFrame
+    ) -> Dict:
+        """
+        纯计算方法：基于预加载的数据计算策略信号
+
+        这个方法分离了数据获取和策略计算逻辑，可以用于回测和实盘交易
+
+        Args:
+            date: 交易日期 (YYYYMMDD格式)
+            etf_data_dict: 预加载的ETF数据字典 {code: DataFrame}
+            etf_names: ETF名称字典 {code: name}
+            benchmark_df: 基准指数数据
+
+        Returns:
+            Dict: 策略计算结果
+        """
         # 2. 计算动量得分（自动过滤数据不足的ETF）
         price_dict = {
             code: df['close'] for code, df in etf_data_dict.items()
         }
         momentum_scores = self.momentum_scorer.calculate_all_scores(price_dict)
-        
+
         if not momentum_scores:
             raise ValueError(f"没有足够数据的ETF可以计算动量得分（日期: {date}）")
-        
+
         # 3. 选出动量得分最高的ETF
         best_etf = self.momentum_scorer.get_best_etf(momentum_scores)
         best_etf_name = etf_names.get(best_etf, best_etf)
-        
+
         # 4. 获取选中ETF的数据并计算RSRS信号（使用ETF自己的K线数据）
         best_etf_df = etf_data_dict[best_etf]
-        
-        # 计算RSRS信号（使用选中ETF的K线数据）
-        signal = self.rsrs_scorer.generate_signal(
-            close_prices=best_etf_df['close'],
-            high_prices=best_etf_df['high'],
-            low_prices=best_etf_df['low']
-        )
-        
-        # 获取RSRS得分（使用选中ETF的K线数据）
+
+        # 一次性计算RSRS得分和信号（避免重复计算）
         rsrs_result = self.rsrs_scorer.calculate_rsrs_score(
             high_prices=best_etf_df['high'],
             low_prices=best_etf_df['low']
         )
         rsrs_scores = rsrs_result['rsrs_scores']
         current_rsrs_score = rsrs_scores.iloc[-1] if not rsrs_scores.empty else np.nan
-        
-        # 获取基准指数数据（用于返回结果中的统计信息）
-        benchmark_df = self.loader.get_benchmark_daily(start_date, date)
-        
+
+        # 使用预计算的RSRS得分生成信号
+        signals = self.rsrs_scorer.generate_signals(
+            rsrs_scores=rsrs_scores,
+            close_prices=best_etf_df['close']
+        )
+        signal = signals.iloc[-1] if not signals.empty else "KEEP"
+
         # 5. 组装结果
         result = {
             'date': date,
@@ -163,9 +192,70 @@ class StrategyRunner:
             'valid_etf_count': len(momentum_scores),
             'benchmark_close': benchmark_df['close'].iloc[-1] if not benchmark_df.empty else np.nan
         }
-        
+
         return result
-    
+
+    def run_multi_day_strategy_optimized(
+        self,
+        etf_data_dict: Dict[str, pd.DataFrame],
+        benchmark_df: pd.DataFrame,
+        trading_dates: List[str],
+        verbose: bool = False
+    ) -> pd.DataFrame:
+        """
+        优化的多日策略执行（基于预加载数据）
+
+        这个方法解决了一次性加载数据、滑动切片计算的问题
+
+        Args:
+            etf_data_dict: 预加载的完整ETF数据字典 {code: DataFrame}
+            benchmark_df: 预加载的完整基准数据
+            trading_dates: 交易日期列表
+            verbose: 是否打印详细信息
+
+        Returns:
+            pd.DataFrame: 每日策略结果
+        """
+        etf_names = self.pool_manager.get_etf_names()
+        results = []
+
+        for i, date in enumerate(trading_dates):
+            if verbose:
+                print(f"处理 {date} ({i+1}/{len(trading_dates)})...")
+
+            try:
+                # 获取截止到当前日期的数据切片
+                etf_data_slice = {}
+                for code, df in etf_data_dict.items():
+                    # 获取从开始到当前日期的数据
+                    mask = df['trade_date'] <= date
+                    etf_data_slice[code] = df[mask].copy()
+
+                # 获取基准数据切片
+                benchmark_mask = benchmark_df['trade_date'] <= date
+                benchmark_slice = benchmark_df[benchmark_mask].copy()
+
+                # 使用计算方法进行策略计算
+                result = self._calculate_strategy_signals(
+                    date=date,
+                    etf_data_dict=etf_data_slice,
+                    etf_names=etf_names,
+                    benchmark_df=benchmark_slice
+                )
+                results.append(result)
+
+                if verbose and result['signal'] != 'KEEP':
+                    print(f"  ➜ {result['signal']}: {result.get('selected_etf_name', 'N/A')}")
+
+            except Exception as e:
+                if verbose:
+                    print(f"  ✗ 失败: {e}")
+                continue
+
+        # 转换为DataFrame
+        df = pd.DataFrame(results)
+        return df
+
     def generate_signal_report(self, result: Dict) -> str:
         """
         生成人类可读的信号报告

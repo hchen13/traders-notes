@@ -421,34 +421,37 @@ class VisualizationEngine:
 
     def create_rsrs_analysis_dashboard(
         self,
-        index_data: pd.DataFrame,
+        price_data: pd.DataFrame,
         rsrs_scores: pd.Series,
         signals: pd.Series,
         slope_series: pd.Series,
         r2_series: pd.Series,
-        threshold: float = 0.7
+        threshold: float = 0.7,
+        symbol_name: Optional[str] = None
     ) -> go.Figure:
         """
         创建RSRS择时分析仪表盘
 
         Args:
-            index_data: 指数OHLC数据
+            price_data: 价格OHLCV数据（ETF或指数）
             rsrs_scores: RSRS得分序列
             signals: 交易信号序列（BUY/SELL/KEEP）
             slope_series: 斜率序列
             r2_series: R²序列
             threshold: 信号阈值
+            symbol_name: 标的名称（可选，格式："ETF名称(代码)"）
 
         Returns:
             多子图组合的Figure对象
         """
         fig = self.rsrs_analyzer.create_rsrs_dashboard(
-            index_data=index_data,
+            price_data=price_data,
             rsrs_scores=rsrs_scores,
             signals=signals,
             slopes=slope_series,
             r2s=r2_series,
-            threshold=threshold
+            threshold=threshold,
+            symbol_name=symbol_name
         )
 
         # 添加交互功能

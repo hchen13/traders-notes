@@ -7,7 +7,7 @@
 import pandas as pd
 import numpy as np
 from datetime import datetime, timedelta
-from visualization_engine import VisualizationEngine
+from .visualization_engine import VisualizationEngine
 
 
 def generate_sample_data(days: int = 250) -> pd.DataFrame:
@@ -123,11 +123,11 @@ def example_4_rsrs_analysis():
 
     vis_engine = VisualizationEngine(theme="light")
 
-    # 生成模拟指数数据
-    index_data = generate_sample_data(days=600)
+    # 生成模拟ETF价格数据
+    etf_data = generate_sample_data(days=600)
 
     # 生成模拟RSRS数据
-    dates = index_data.index[-200:]
+    dates = etf_data.index[-200:]
     rsrs_scores = pd.Series(
         np.sin(np.linspace(0, 4*np.pi, 200)) + np.random.randn(200) * 0.3,
         index=dates
@@ -144,7 +144,7 @@ def example_4_rsrs_analysis():
     r2s = pd.Series(np.random.rand(200) * 0.3 + 0.6, index=dates)
 
     fig = vis_engine.create_rsrs_analysis_dashboard(
-        index_data=index_data.iloc[-200:],
+        price_data=etf_data.iloc[-200:],
         rsrs_scores=rsrs_scores,
         signals=signals,
         slope_series=slopes,
@@ -250,8 +250,8 @@ def example_7_individual_components():
     print("示例7: 单独使用各个组件")
     print("="*60)
 
-    from rsrs_analyzer import RsrsAnalyzer
-    from backtest_dashboard import BacktestDashboard
+    from .rsrs_analyzer import RsrsAnalyzer
+    from .backtest_dashboard import BacktestDashboard
 
     # 使用RsrsAnalyzer
     rsrs_analyzer = RsrsAnalyzer(theme="light")

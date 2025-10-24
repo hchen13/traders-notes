@@ -119,8 +119,8 @@ from sector_etf_rotation_strategy import RsrsScorer
 # 计算RSRS
 rsrs = RsrsScorer()
 result = rsrs.calculate_rsrs_score(
-    high_prices=index_data['high'],
-    low_prices=index_data['low']
+    high_prices=price_data['high'],
+    low_prices=price_data['low']
 )
 rsrs_scores = result['rsrs_scores']
 slopes = result['betas']  # 斜率序列
@@ -128,7 +128,7 @@ r2s = result['r_squareds']  # R²序列
 
 # 创建RSRS分析仪表盘
 fig = vis.create_rsrs_analysis_dashboard(
-    index_data=index_data,
+    price_data=price_data,  # ETF或指数价格数据
     rsrs_scores=rsrs_scores,
     signals=signals,  # BUY/SELL/KEEP序列
     slope_series=slopes,

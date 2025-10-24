@@ -518,6 +518,9 @@ class TushareLoader:
         except Exception as e:
             raise Exception(f"读取缓存文件失败: {cache_file}, 错误: {e}")
         
+        # 确保 trade_date 是字符串格式
+        df['trade_date'] = df['trade_date'].astype(str)
+        
         # 筛选日期区间
         df_filtered = df[
             (df['trade_date'] >= start_date) & 
@@ -598,6 +601,9 @@ class TushareLoader:
             df = pd.read_csv(cache_file)
         except Exception as e:
             raise Exception(f"读取缓存文件失败: {cache_file}, 错误: {e}")
+        
+        # 确保 trade_date 是字符串格式
+        df['trade_date'] = df['trade_date'].astype(str)
         
         # 筛选日期区间
         df_filtered = df[
