@@ -115,6 +115,49 @@ traders-notes/
 - 函数和类必须有详细的docstring
 - 异常处理要具体且有意义
 
+### 极简代码风格原则 (用户偏好)
+**核心原则**: 简洁、直接、实用，避免过度设计
+
+**代码结构标准**:
+- **极简导入**: 只导入实际需要的模块，避免冗余
+- **函数式设计**: 优先使用简单函数而非复杂类结构
+- **链式操作**: 充分利用pandas的链式操作，一行完成多个数据处理步骤
+- **直观命名**: 使用简短但清晰的变量和函数名
+- **最小化注释**: 代码本身就是最好的文档，只在必要时添加注释
+
+**代码示例风格**:
+```python
+# ✅ 推荐：简洁直接
+import tushare as ts
+import pandas as pd
+from dotenv import load_dotenv
+
+load_dotenv()
+pro = ts.pro_api(os.getenv('TUSHARE_TOKEN'))
+
+def fetch_all_etfs():
+    df = pro.etf_basic()
+    df = df[df['list_status'] == 'L']
+    df = df[['ts_code', 'csname', 'extname', 'cname']]
+    return df
+
+# ❌ 避免：过度复杂
+class EtfDataFetcher:
+    def __init__(self, token: str):
+        self.token = token
+        self.pro = ts.pro_api(token)
+
+    def fetch_etf_data(self) -> pd.DataFrame:
+        # 过度复杂的实现...
+```
+
+**具体要求**:
+- **一行原则**: 如果一个操作可以在一行内完成且保持可读性，就写成一行
+- **直接返回**: 函数直接返回处理结果，避免中间变量
+- **参数默认值**: 为关键参数设置合理的默认值
+- **全局变量谨慎使用**: 只在必要时使用全局变量（如API连接）
+- **文件路径处理**: 使用 `os.path.join()` 和 `__file__` 处理路径
+
 ### 文件命名规范
 在独立的研究模块内部，推荐使用以下命名规范：
 - **主策略文件**: `strategy.py` 或 `[模块名]_strategy.py`

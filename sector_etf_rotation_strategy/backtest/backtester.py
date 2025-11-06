@@ -9,13 +9,28 @@ import pandas as pd
 from datetime import datetime
 from typing import Dict, Optional
 import webbrowser
+import sys
+from pathlib import Path
 
-from backtest.portfolio import Portfolio
-from backtest.data_preparation import DataPreparation
-from backtest.scoring import ScoringEngine
-from visualization.backtest_dashboard import BacktestDashboard
-from analytics.metrics import PerformanceMetrics
-from analytics.trades import TradeAnalyzer
+# 添加项目根目录到sys.path以解决导入问题
+project_root = Path(__file__).parent.parent
+if str(project_root) not in sys.path:
+    sys.path.insert(0, str(project_root))
+
+from .portfolio import Portfolio
+from .data_preparation import DataPreparation
+from .scoring import ScoringEngine
+from strategy.portfolio_strategy import PortfolioStrategy
+
+# 可选导入可视化模块（如果不存在也不会报错）
+try:
+    from visualization.backtest_dashboard import BacktestDashboard
+    from analytics.metrics import PerformanceMetrics
+    from analytics.trades import TradeAnalyzer
+    VISUALIZATION_AVAILABLE = True
+except ImportError:
+    VISUALIZATION_AVAILABLE = False
+    print("⚠️  可视化模块不可用，跳过可视化报告生成")
 
 
 class Backtester:
@@ -56,10 +71,35 @@ class Backtester:
         self.momentum_threshold = self.params.get('momentum_threshold', 20)
         self.skip_days = self.params.get('skip_days', 100)
 
-        # 初始化投资组合
+        # 资金分配参数
+        self.min_cash_ratio = self.params.get('min_cash_ratio', 0.15)
+        self.use_weighted_allocation = self.params.get('use_weighted_allocation', True)
+        self.max_position_ratio = self.params.get('max_position_ratio', 0.20)
+        self.min_position_ratio = self.params.get('min_position_ratio', 0.05)
+        self.rsrs_weight = self.params.get('rsrs_weight', 0.7)
+        self.momentum_weight = self.params.get('momentum_weight', 0.3)
+
+        # 初始化投资组合（支持新的资金分配参数）
         self.portfolio = Portfolio(
             initial_cash=self.initial_cash,
-            commission_rate=self.commission_rate
+            commission_rate=self.commission_rate,
+            min_cash_ratio=self.min_cash_ratio,
+            max_position_ratio=self.max_position_ratio,
+            min_position_ratio=self.min_position_ratio,
+            rsrs_weight=self.rsrs_weight,
+            momentum_weight=self.momentum_weight,
+            use_weighted_allocation=self.use_weighted_allocation
+        )
+
+        # 初始化统一策略逻辑
+        self.portfolio_strategy = PortfolioStrategy(
+            top_k=self.top_k,
+            min_cash_ratio=self.min_cash_ratio,
+            max_position_ratio=self.max_position_ratio,
+            min_position_ratio=self.min_position_ratio,
+            rsrs_weight=self.rsrs_weight,
+            momentum_weight=self.momentum_weight,
+            use_weighted_allocation=self.use_weighted_allocation
         )
 
         # 数据存储
@@ -153,8 +193,11 @@ class Backtester:
                 self.portfolio.update_market_status(current_day_klines, current_date)
 
             # 第二步：检查当日信号，为明日操作做标记
+            # 构建性能列表
             performance_list = []
             daily_signals = {}
+            momentum_scores = {}
+            rsrs_scores = {}
 
             for etf in self.etf_pool_manager.pool:
                 etf_code = etf['etf_code']
@@ -163,39 +206,40 @@ class Backtester:
                 signal = self.signals_dict[etf_code].iloc[i]
 
                 daily_signals[etf_code] = signal
+                momentum_scores[etf_code] = momentum_score
+                rsrs_scores[etf_code] = rsrs_score
 
-                if momentum_score >= self.momentum_threshold:
-                    performance = {
-                        'etf_code': etf_code,
-                        'etf_name': etf['etf_name'],
-                        'momentum_score': momentum_score,
-                        'rsrs_score': rsrs_score,
-                        'signal': signal
-                    }
-                    performance_list.append(performance)
+                performance = {
+                    'etf_code': etf_code,
+                    'etf_name': etf['etf_name'],
+                    'momentum_score': momentum_score,
+                    'rsrs_score': rsrs_score,
+                    'signal': signal
+                }
+                performance_list.append(performance)
 
-            # 第三步：按动量排序，处理买入信号
-            if len(performance_list):
-                performance_list.sort(key=lambda x: x['momentum_score'], reverse=True)
+            # 第三步：使用统一策略逻辑选择top-k ETF并计算仓位
+            # 选择top-k ETF作为候选
+            buy_candidates = self.portfolio_strategy.select_top_k_etfs(performance_list)
 
-                # 取前top_k个BUY信号的ETF
-                buy_candidates = [p for p in performance_list[:self.top_k] if p['signal'] == 'BUY']
-
-                # 计算每个ETF的买入金额
-                max_etf_count = len(self.etf_pool_manager.pool)
-                buy_amount_per_etf = self.portfolio.equity / max_etf_count
+            if buy_candidates:
+                # 使用RSRS动态加权分配
+                position_sizes = self.portfolio_strategy.calculate_position_sizes(
+                    buy_candidates, self.portfolio.equity
+                )
 
                 for candidate in buy_candidates:
                     etf_code = candidate['etf_code']
-                    etf_data = self.final_kline_dict[etf_code]
+                    if etf_code in position_sizes:
+                        etf_data = self.final_kline_dict[etf_code]
+                        target_amount = position_sizes[etf_code]
 
-                    # 预估明日开盘价（使用今日close价作为参考）
-                    if i < len(etf_data) - 1:  # 确保有明日数据
-                        estimated_open = etf_data.iloc[i]['close']
-                        quantity = int(buy_amount_per_etf / estimated_open / 100) * 100  # 按100股整数倍
-
-                        if quantity > 0:
-                            self.portfolio.open_positions(etf_code, quantity, current_date)
+                        # 预估明日开盘价（使用今日close价作为参考）
+                        if i < len(etf_data) - 1:  # 确保有明日数据
+                            estimated_open = etf_data.iloc[i]['close']
+                            self.portfolio.open_positions_with_amount(
+                                etf_code, target_amount, estimated_open, current_date
+                            )
 
             # 第四步：检查持仓ETF的卖出信号
             self.portfolio.update_position_status(daily_signals, current_date)
@@ -226,6 +270,10 @@ class Backtester:
         Args:
             output_file: 报告输出文件路径
         """
+        if not VISUALIZATION_AVAILABLE:
+            print("⚠️  可视化模块不可用，跳过可视化报告生成")
+            return
+            
         print("\n" + "=" * 60)
         print("正在生成可视化报告...")
 
@@ -390,3 +438,234 @@ class Backtester:
 
         print("=" * 60)
 
+    def generate_markdown_report(self, output_file: str = None):
+        """
+        生成Markdown格式的回测报告
+
+        Args:
+            output_file: Markdown报告输出文件路径，默认为 backtest/results/ 目录下的时间戳文件
+        """
+        import os
+        from datetime import datetime
+
+        print("\n" + "=" * 60)
+        print("正在生成Markdown格式报告...")
+
+        # 设置默认输出路径
+        if output_file is None:
+            results_dir = os.path.join(os.path.dirname(__file__), 'results')
+            os.makedirs(results_dir, exist_ok=True)
+            timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+            output_file = os.path.join(results_dir, f'backtest_report_{timestamp}.md')
+
+        # 获取基础数据
+        equity_series = self.portfolio.get_equity_series()
+        trades_for_analysis = self.portfolio.get_trades_for_analysis()
+
+        if equity_series.empty:
+            print("❌ 无净值数据，无法生成报告")
+            return
+
+        # 获取回测时间范围
+        start_date = self.portfolio.performance_dates[0] if self.portfolio.performance_dates else ""
+        end_date = self.portfolio.performance_dates[-1] if self.portfolio.performance_dates else ""
+
+        # 加载基准数据
+        benchmark_series = None
+        try:
+            if self.portfolio.performance_dates:
+                benchmark_df = self.loader.load_benchmark_daily(start_date, end_date)
+                if not benchmark_df.empty:
+                    benchmark_data = {}
+                    for _, row in benchmark_df.iterrows():
+                        trade_date = pd.to_datetime(row['trade_date'], format='%Y%m%d')
+                        benchmark_data[trade_date] = row['close']
+
+                    benchmark_series = pd.Series(
+                        list(benchmark_data.values()),
+                        index=list(benchmark_data.keys())
+                    ).sort_index()
+
+                    # 归一化处理
+                    common_dates = equity_series.index.intersection(benchmark_series.index)
+                    if len(common_dates) > 0:
+                        equity_aligned = equity_series.loc[common_dates]
+                        benchmark_aligned = benchmark_series.loc[common_dates]
+                        benchmark_aligned = benchmark_aligned * (equity_aligned.iloc[0] / benchmark_aligned.iloc[0])
+                        benchmark_series = benchmark_aligned
+        except Exception as e:
+            print(f"⚠️ 加载基准数据失败: {e}")
+
+        # 计算性能指标
+        performance_metrics_dict = {}
+        trade_stats_dict = {}
+        
+        if VISUALIZATION_AVAILABLE:
+            print("📈 计算性能指标...")
+            try:
+                performance_metrics_obj = PerformanceMetrics(
+                    equity_series,
+                    benchmark_series,
+                    risk_free_rate=0.03
+                )
+                performance_metrics_dict = performance_metrics_obj.get_all_metrics()
+            except Exception as e:
+                print(f"⚠️ 计算性能指标失败: {e}")
+
+            print("📊 计算交易统计...")
+            try:
+                trade_analyzer = TradeAnalyzer(trades_for_analysis)
+                trade_stats_dict = trade_analyzer.get_all_stats()
+            except Exception as e:
+                print(f"⚠️ 计算交易统计失败: {e}")
+        else:
+            print("⚠️ 可视化模块不可用，跳过高级性能指标计算")
+
+        # 生成Markdown内容
+        markdown_content = self._generate_markdown_content(
+            performance_metrics_dict,
+            trade_stats_dict,
+            equity_series,
+            trades_for_analysis,
+            start_date,
+            end_date
+        )
+
+        # 保存报告
+        try:
+            with open(output_file, 'w', encoding='utf-8') as f:
+                f.write(markdown_content)
+            print(f"✅ Markdown报告生成完成")
+            print(f"   报告文件: {output_file}")
+        except Exception as e:
+            print(f"❌ 保存Markdown报告失败: {e}")
+
+    def _generate_markdown_content(self, performance_metrics, trade_stats, equity_series, trades, start_date, end_date):
+        """
+        生成Markdown报告内容
+
+        Args:
+            performance_metrics: 性能指标字典
+            trade_stats: 交易统计字典
+            equity_series: 净值序列
+            trades: 交易记录
+            start_date: 开始日期
+            end_date: 结束日期
+
+        Returns:
+            str: Markdown格式的报告内容
+        """
+        from datetime import datetime
+
+        # 基础统计信息
+        final_equity = self.portfolio.equity
+        total_return = final_equity - self.portfolio.initial_cash
+        total_return_rate = (final_equity / self.portfolio.initial_cash - 1) * 100
+
+        content = f"""# ETF轮动策略回测报告
+
+**生成时间**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}
+**回测期间**: {start_date} ~ {end_date}
+
+## 📊 核心业绩指标
+
+| 指标 | 数值 |
+|------|------|
+| **初始资金** | {self.portfolio.initial_cash:,.0f} 元 |
+| **最终资产** | {final_equity:,.0f} 元 |
+| **总收益** | {total_return:,.0f} 元 |
+| **总收益率** | {total_return_rate:.2f}% |
+| **年化收益率(CAGR)** | {performance_metrics['CAGR']*100:.2f}% |
+| **夏普比率(Sharpe)** | {performance_metrics['Sharpe_Ratio']:.4f} |
+| **最大回撤(Max DD)** | {performance_metrics['Max_Drawdown']*100:.2f}% |
+| **卡尔马比率(Calmar)** | {performance_metrics['Calmar_Ratio']:.4f} |
+| **索提诺比率(Sortino)** | {performance_metrics['Sortino_Ratio']:.4f} |
+
+## 📈 风险指标
+
+| 指标 | 数值 |
+|------|------|
+| **年化波动率** | {performance_metrics['Annual_Volatility']*100:.2f}% |
+| **Beta系数** | {performance_metrics['Beta']:.4f} |
+| **Alpha系数** | {performance_metrics['Alpha']*100:.2f}% |
+| **信息比率** | {performance_metrics['Information_Ratio']:.4f} |
+| **追踪误差** | {performance_metrics['Tracking_Error']*100:.2f}% |
+| **VaR(95%)** | {performance_metrics['VaR_95']*100:.2f}% |
+| **ES(95%)** | {performance_metrics['ES_95']*100:.2f}% |
+
+## 💼 交易统计
+
+| 指标 | 数值 |
+|------|------|
+| **总交易次数** | {int(trade_stats['Total_Trades'])} 次 |
+| **盈利交易** | {int(trade_stats['Win_Count'])} 次 |
+| **亏损交易** | {int(trade_stats['Loss_Count'])} 次 |
+| **胜率** | {trade_stats['Win_Rate']*100:.2f}% |
+| **盈亏比** | {trade_stats['Payoff_Ratio']:.4f} |
+| **利润因子** | {trade_stats['Profit_Factor']:.4f} |
+| **平均持仓天数** | {trade_stats['Average_Hold_Days']:.1f} 天 |
+| **总手续费** | {sum(t['commission'] for t in trades):,.2f} 元 |
+
+## 🎯 ETF池构成
+
+| ETF代码 | ETF名称 |
+|----------|----------|
+"""
+
+        # 添加ETF池信息
+        for etf in self.etf_pool_manager.pool:
+            content += f"| {etf['etf_code']} | {etf['etf_name']} |\n"
+
+        # 添加最终持仓信息
+        final_positions = self.portfolio.current_positions
+        if final_positions:
+            content += f"""
+## 💰 最终持仓
+
+| ETF代码 | ETF名称 | 持仓数量 | 成本价 |
+|----------|----------|----------|--------|
+"""
+            for etf_code, position in final_positions.items():
+                etf_name = "未知ETF"
+                for etf in self.etf_pool_manager.pool:
+                    if etf['etf_code'] == etf_code:
+                        etf_name = etf['etf_name']
+                        break
+                content += f"| {etf_code} | {etf_name} | {position['quantity']} | {position['avg_price']:.3f} |\n"
+
+        # 添加资金统计
+        cash_ratio = (self.portfolio.available_cash / final_equity * 100)
+        content += f"""
+## 💵 资金配置
+
+- **可用现金**: {self.portfolio.available_cash:,.0f} 元 ({cash_ratio:.1f}%)
+- **持仓市值**: {final_equity - self.portfolio.available_cash:,.0f} 元 ({100-cash_ratio:.1f}%)
+
+## 📊 净值曲线概览
+
+- **起 始 净 值**: {equity_series.iloc[0]:,.0f} 元
+- **最 高 净 值**: {equity_series.max():,.0f} 元
+- **最 低 净 值**: {equity_series.min():,.0f} 元
+- **最终净值**: {equity_series.iloc[-1]:,.0f} 元
+
+## 📈 回测表现总结
+
+本次回测期间为 **{start_date}** 至 **{end_date}**，共计 **{len(equity_series)}** 个交易日。
+
+策略表现{('优秀' if performance_metrics['Sharpe_Ratio'] > 1.5 else '良好' if performance_metrics['Sharpe_Ratio'] > 1.0 else '一般')}：
+- 年化收益率 **{performance_metrics['CAGR']*100:.2f}%**，{'显著' if performance_metrics['CAGR'] > 0.15 else '适度'}超越市场平均水平
+- 夏普比率 **{performance_metrics['Sharpe_Ratio']:.4f}**，风险调整后收益{('优秀' if performance_metrics['Sharpe_Ratio'] > 1.5 else '良好' if performance_metrics['Sharpe_Ratio'] > 1.0 else '一般')}
+- 最大回撤 **{performance_metrics['Max_Drawdown']*100:.2f}%**，风险控制能力{('较强' if performance_metrics['Max_Drawdown'] < 0.15 else '中等' if performance_metrics['Max_Drawdown'] < 0.25 else '较弱')}
+
+交易质量{('较高' if trade_stats['Win_Rate'] > 0.6 else '中等' if trade_stats['Win_Rate'] > 0.5 else '一般')}：
+- 胜率 **{trade_stats['Win_Rate']*100:.2f}%**
+- 盈亏比 **{trade_stats['Payoff_Ratio']:.4f}**
+- 平均持仓 **{trade_stats['Average_Hold_Days']:.1f}** 天
+
+---
+*报告由ETF轮动策略回测系统自动生成*
+"""
+
+        return content
+
+  

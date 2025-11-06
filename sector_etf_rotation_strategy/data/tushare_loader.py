@@ -8,7 +8,9 @@ import tushare as ts
 from dotenv import load_dotenv
 
 
-load_dotenv()
+# 加载.env文件
+env_path = Path(__file__).parent / '.env'
+load_dotenv(dotenv_path=env_path)
 
 
 class TushareLoader:
@@ -619,6 +621,45 @@ class TushareLoader:
         self._validate_cache_completeness(cached_dates, start_date, end_date, self._benchmark_code)
         
         return df_filtered.reset_index(drop=True)
+
+    @staticmethod
+    def format_ts_code(raw_code: str) -> str:
+        """
+        格式化股票/ETF代码，自动添加.SH或.SZ后缀
+        
+        Args:
+            raw_code: 原始代码（可能带或不带后缀）
+        
+        Returns:
+            str: 带有正确后缀的完整ts_code
+        """
+        if raw_code.endswith('.SH') or raw_code.endswith('.SZ'):
+            # 如果已经有后缀，验证后缀是否正确
+            code_part = raw_code.split('.')[0]
+            if len(code_part) == 6:
+                if code_part.startswith(('5', '1')):
+                    # ETF代码 5开头上交所，1开头深交所
+                    correct_suffix = '.SH' if code_part.startswith('5') else '.SZ'
+                    if raw_code.endswith(correct_suffix):
+                        return raw_code
+                    else:
+                        # 修正后缀
+                        return code_part + correct_suffix
+            return raw_code
+        else:
+            # 没有后缀，根据代码规则添加
+            if len(raw_code) != 6:
+                raise ValueError(f"无效的代码格式: {raw_code}，应为6位数字")
+            
+            if raw_code.startswith('5'):
+                # ETF 5开头上交所
+                return raw_code + '.SH'
+            elif raw_code.startswith('1'):
+                # ETF 1开头深交所
+                return raw_code + '.SZ'
+            else:
+                # 其他情况默认为上交所
+                return raw_code + '.SH'
 
 
 if __name__ == '__main__':

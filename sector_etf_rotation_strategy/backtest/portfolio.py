@@ -1,32 +1,50 @@
 """
 回测投资组合管理模块
 
-提供基于次日成交机制的投资组合管理功能
+提供基于次日成交机制的投资组合管理功能，支持RSRS动态加权分配
 """
 
 import pandas as pd
+import numpy as np
 
 
 class Portfolio:
     """
-    极简ETF投资组合管理类
+    增强版ETF投资组合管理类
 
     基于次日成交机制的回测系统：
     - 信号当天标记，次日执行
     - 支持多ETF同时持仓
-    - 资金等分管理
+    - RSRS动态加权资金分配
+    - 智能仓位控制和风险限制
     """
 
-    def __init__(self, initial_cash=100000, commission_rate=0.0005):
+    def __init__(self, initial_cash=100000, commission_rate=0.0005,
+                 min_cash_ratio=0.15, max_position_ratio=0.20, min_position_ratio=0.05,
+                 rsrs_weight=0.7, momentum_weight=0.3, use_weighted_allocation=True):
         """
         初始化投资组合
 
         Args:
             initial_cash: 初始资金，默认10万
             commission_rate: 交易手续费率，默认万分之5
+            min_cash_ratio: 最小现金比例，默认15%
+            max_position_ratio: 单个ETF最大仓位比例，默认20%
+            min_position_ratio: 单个ETF最小仓位比例，默认5%
+            rsrs_weight: RSRS权重占比，默认0.7
+            momentum_weight: 动量权重占比，默认0.3
+            use_weighted_allocation: 是否使用加权分配，默认True
         """
         self.initial_cash = initial_cash
         self.commission_rate = commission_rate
+
+        # 资金分配参数
+        self.min_cash_ratio = min_cash_ratio
+        self.max_position_ratio = max_position_ratio
+        self.min_position_ratio = min_position_ratio
+        self.rsrs_weight = rsrs_weight
+        self.momentum_weight = momentum_weight
+        self.use_weighted_allocation = use_weighted_allocation
 
         # 当前持仓 {etf_code: {'quantity': int, 'avg_price': float}}
         self.positions = {}
@@ -125,6 +143,137 @@ class Portfolio:
             list: 每日持仓记录列表
         """
         return self.daily_positions.copy()
+
+    def normalize_score(self, score, all_scores):
+        """
+        Min-Max标准化到[0,1]区间
+
+        Args:
+            score: 单个得分
+            all_scores: 所有得分列表
+
+        Returns:
+            float: 标准化后的得分
+        """
+        min_score = min(all_scores)
+        max_score = max(all_scores)
+        if max_score == min_score:
+            return 1.0  # 所有得分相同时，平均分配
+        return (score - min_score) / (max_score - min_score)
+
+    def calculate_enhanced_weights(self, buy_candidates):
+        """
+        综合RSRS和动量得分的加权方案
+
+        Args:
+            buy_candidates: [{'etf_code', 'rsrs_score', 'momentum_score'}]
+
+        Returns:
+            dict: {etf_code: final_weight}
+        """
+        weights = {}
+
+        for candidate in buy_candidates:
+            etf_code = candidate['etf_code']
+
+            # 分别标准化RSRS和动量得分
+            rsrs_scores = [c['rsrs_score'] for c in buy_candidates]
+            momentum_scores = [c['momentum_score'] for c in buy_candidates]
+
+            rsrs_normalized = self.normalize_score(candidate['rsrs_score'], rsrs_scores)
+            momentum_normalized = self.normalize_score(candidate['momentum_score'], momentum_scores)
+
+            # 加权综合得分
+            composite_score = (rsrs_normalized * self.rsrs_weight +
+                             momentum_normalized * self.momentum_weight)
+            weights[etf_code] = composite_score
+
+        # 标准化到总和为1
+        total_weight = sum(weights.values())
+        final_weights = {code: weight/total_weight for code, weight in weights.items()}
+
+        return final_weights
+
+    def calculate_position_sizes_v2(self, buy_candidates):
+        """
+        修正后的仓位计算 - 支持RSRS动态加权
+
+        Args:
+            buy_candidates: 候选ETF列表 (已通过RSRS>=0.7筛选)
+
+        Returns:
+            dict: {etf_code: 投资金额}
+        """
+        if not buy_candidates:
+            return {}
+
+        # 可投资资金
+        investable_amount = self.equity * (1 - self.min_cash_ratio)
+
+        if not self.use_weighted_allocation:
+            # 传统等权分配方式
+            equal_amount = investable_amount / len(buy_candidates)
+            position_sizes = {c['etf_code']: equal_amount for c in buy_candidates}
+        else:
+            # RSRS加权分配方式
+            weights = self.calculate_enhanced_weights(buy_candidates)
+
+            # 初步分配
+            position_sizes = {}
+            for candidate in buy_candidates:
+                etf_code = candidate['etf_code']
+                target_amount = investable_amount * weights[etf_code]
+
+                # 应用仓位限制
+                max_allowed = self.equity * self.max_position_ratio
+                min_allowed = self.equity * self.min_position_ratio
+
+                if target_amount > max_allowed:
+                    target_amount = max_allowed
+                elif target_amount < min_allowed and len(buy_candidates) <= 3:
+                    target_amount = min_allowed
+
+                position_sizes[etf_code] = target_amount
+
+            # 如果因仓位限制导致资金有剩余，按比例重新分配
+            total_allocated = sum(position_sizes.values())
+            if total_allocated < investable_amount * 0.95:  # 有超过5%资金未分配
+                remaining = investable_amount - total_allocated
+                # 按权重比例分配剩余资金，但仍需满足最大仓位限制
+                weights = self.calculate_enhanced_weights(buy_candidates)
+                for etf_code in position_sizes:
+                    additional = remaining * weights[etf_code]
+                    if position_sizes[etf_code] + additional <= self.equity * self.max_position_ratio:
+                        position_sizes[etf_code] += additional
+
+        return position_sizes
+
+    def open_positions_with_amount(self, etf_code, target_amount, estimated_price, order_date):
+        """
+        根据目标金额开仓
+
+        Args:
+            etf_code: ETF代码
+            target_amount: 目标投资金额
+            estimated_price: 预估成交价格
+            order_date: 订单日期
+        """
+        # 检查是否已经持有该ETF（避免重复买入）
+        if etf_code not in self.positions:
+            # 检查是否已经有待买入订单
+            existing_order = next((order for order in self.pending_buy_orders
+                                 if order['etf_code'] == etf_code), None)
+            if not existing_order:
+                # 计算买入数量（按100股整数倍）
+                quantity = int(target_amount / estimated_price / 100) * 100
+
+                if quantity > 0:
+                    self.pending_buy_orders.append({
+                        'etf_code': etf_code,
+                        'quantity': quantity,
+                        'order_date': order_date,
+                        'target_amount': target_amount  # 记录目标金额用于调试
+                    })
 
     def open_positions(self, etf_code, quantity, order_date):
         """

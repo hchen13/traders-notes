@@ -9,6 +9,8 @@ import numpy as np
 from typing import Dict, Optional, List
 from datetime import datetime, timedelta
 
+from .portfolio_strategy import PortfolioStrategy
+
 
 class StrategyRunner:
     """
@@ -40,7 +42,14 @@ class StrategyRunner:
         momentum_scorer,
         rsrs_scorer,
         data_loader,
-        benchmark_code: str = 'IXIC'
+        benchmark_code: str = 'IXIC',
+        top_k: int = 2,
+        min_cash_ratio: float = 0.15,
+        max_position_ratio: float = 0.20,
+        min_position_ratio: float = 0.05,
+        rsrs_weight: float = 0.7,
+        momentum_weight: float = 0.3,
+        use_weighted_allocation: bool = True
     ):
         """
         初始化策略执行引擎
@@ -51,6 +60,13 @@ class StrategyRunner:
             rsrs_scorer: RSRS择时器实例
             data_loader: 数据加载器实例
             benchmark_code: 基准指数代码（默认纳斯达克综合指数）
+            top_k: 选择前k个ETF作为候选
+            min_cash_ratio: 最小现金比例
+            max_position_ratio: 单个ETF最大仓位比例
+            min_position_ratio: 单个ETF最小仓位比例
+            rsrs_weight: RSRS权重占比
+            momentum_weight: 动量权重占比
+            use_weighted_allocation: 是否使用加权分配
         """
         self.pool_manager = etf_pool_manager
         self.momentum_scorer = momentum_scorer
@@ -64,6 +80,17 @@ class StrategyRunner:
         # 数据缓存
         self._etf_data_cache = {}
         self._benchmark_data_cache = None
+        
+        # 初始化投资组合策略
+        self.portfolio_strategy = PortfolioStrategy(
+            top_k=top_k,
+            min_cash_ratio=min_cash_ratio,
+            max_position_ratio=max_position_ratio,
+            min_position_ratio=min_position_ratio,
+            rsrs_weight=rsrs_weight,
+            momentum_weight=momentum_weight,
+            use_weighted_allocation=use_weighted_allocation
+        )
     
     def run_daily_strategy(
         self,
@@ -150,7 +177,7 @@ class StrategyRunner:
         Returns:
             Dict: 策略计算结果
         """
-        # 2. 计算动量得分（自动过滤数据不足的ETF）
+        # 2. 计算所有ETF的动量得分（自动过滤数据不足的ETF）
         price_dict = {
             code: df['close'] for code, df in etf_data_dict.items()
         }
@@ -159,38 +186,79 @@ class StrategyRunner:
         if not momentum_scores:
             raise ValueError(f"没有足够数据的ETF可以计算动量得分（日期: {date}）")
 
-        # 3. 选出动量得分最高的ETF
-        best_etf = self.momentum_scorer.get_best_etf(momentum_scores)
-        best_etf_name = etf_names.get(best_etf, best_etf)
+        # 3. 计算所有ETF的RSRS得分和信号
+        all_rsrs_scores = {}
+        all_signals = {}
+        
+        for etf_code, etf_df in etf_data_dict.items():
+            if etf_code in momentum_scores:  # 只对有足够数据的ETF计算
+                try:
+                    # 计算RSRS得分
+                    rsrs_result = self.rsrs_scorer.calculate_rsrs_score(
+                        high_prices=etf_df['high'],
+                        low_prices=etf_df['low']
+                    )
+                    rsrs_scores = rsrs_result['rsrs_scores']
+                    all_rsrs_scores[etf_code] = rsrs_scores.iloc[-1] if not rsrs_scores.empty else np.nan
 
-        # 4. 获取选中ETF的数据并计算RSRS信号（使用ETF自己的K线数据）
-        best_etf_df = etf_data_dict[best_etf]
+                    # 生成信号
+                    signals = self.rsrs_scorer.generate_signals(
+                        rsrs_scores=rsrs_scores,
+                        close_prices=etf_df['close']
+                    )
+                    all_signals[etf_code] = signals.iloc[-1] if not signals.empty else "KEEP"
+                except Exception as e:
+                    # 如果计算失败，使用默认值
+                    all_rsrs_scores[etf_code] = np.nan
+                    all_signals[etf_code] = "KEEP"
 
-        # 一次性计算RSRS得分和信号（避免重复计算）
-        rsrs_result = self.rsrs_scorer.calculate_rsrs_score(
-            high_prices=best_etf_df['high'],
-            low_prices=best_etf_df['low']
+        # 4. 使用统一策略逻辑选择top-k ETF
+        performance_list = self.portfolio_strategy.generate_signals_with_top_k(
+            momentum_scores, all_rsrs_scores, all_signals
         )
-        rsrs_scores = rsrs_result['rsrs_scores']
-        current_rsrs_score = rsrs_scores.iloc[-1] if not rsrs_scores.empty else np.nan
-
-        # 使用预计算的RSRS得分生成信号
-        signals = self.rsrs_scorer.generate_signals(
-            rsrs_scores=rsrs_scores,
-            close_prices=best_etf_df['close']
-        )
-        signal = signals.iloc[-1] if not signals.empty else "KEEP"
+        
+        # 选择top-k ETF作为候选
+        buy_candidates = self.portfolio_strategy.select_top_k_etfs(performance_list)
+        
+        # 5. 确定最终信号
+        if buy_candidates:
+            # 有BUY信号的ETF，选择综合得分最高的
+            best_candidate = max(buy_candidates, key=lambda x: 
+                x['momentum_score'] * self.portfolio_strategy.momentum_weight + 
+                x['rsrs_score'] * self.portfolio_strategy.rsrs_weight)
+            
+            signal = "BUY"
+            selected_etf = best_candidate['etf_code']
+            selected_etf_name = etf_names.get(selected_etf, selected_etf)
+            current_rsrs_score = best_candidate['rsrs_score']
+        elif any(sig == "SELL" for sig in all_signals.values()):
+            # 有SELL信号
+            signal = "SELL"
+            selected_etf = None
+            selected_etf_name = None
+            # 使用第一个SELL信号的ETF的RSRS得分
+            sell_etf = next(etf for etf, sig in all_signals.items() if sig == "SELL")
+            current_rsrs_score = all_rsrs_scores.get(sell_etf, np.nan)
+        else:
+            # 其他情况
+            signal = "KEEP"
+            selected_etf = None
+            selected_etf_name = None
+            current_rsrs_score = np.nan
 
         # 5. 组装结果
         result = {
             'date': date,
             'signal': signal,
-            'selected_etf': best_etf if signal == 'BUY' else None,
-            'selected_etf_name': best_etf_name if signal == 'BUY' else None,
+            'selected_etf': selected_etf if signal == 'BUY' else None,
+            'selected_etf_name': selected_etf_name if signal == 'BUY' else None,
             'momentum_scores': momentum_scores,
             'rsrs_score': current_rsrs_score,
             'valid_etf_count': len(momentum_scores),
-            'benchmark_close': benchmark_df['close'].iloc[-1] if not benchmark_df.empty else np.nan
+            'benchmark_close': benchmark_df['close'].iloc[-1] if not benchmark_df.empty else np.nan,
+            'buy_candidates': buy_candidates,  # 添加候选ETF信息
+            'rsrs_scores_dict': all_rsrs_scores,  # 添加所有ETF的RSRS得分
+            'signals_dict': all_signals  # 添加所有ETF的信号
         }
 
         return result
@@ -291,6 +359,20 @@ class StrategyRunner:
             report_lines.append(f"【推荐操作】 买入")
             report_lines.append(f"  推荐标的: {result['selected_etf_name']} ({result['selected_etf']})")
             report_lines.append(f"  动量得分: {result['momentum_scores'][result['selected_etf']]:.2f}")
+            
+            # 显示候选ETF
+            buy_candidates = result.get('buy_candidates', [])
+            if buy_candidates:
+                report_lines.append("")
+                report_lines.append(f"【候选ETF】 Top {len(buy_candidates)}")
+                etf_names = self.pool_manager.get_etf_names()
+                for i, candidate in enumerate(buy_candidates, 1):
+                    code = candidate['etf_code']
+                    name = etf_names.get(code, code)
+                    momentum_score = candidate['momentum_score']
+                    rsrs_score = candidate['rsrs_score']
+                    report_lines.append(f"  {i}. {name} ({code})")
+                    report_lines.append(f"     动量得分: {momentum_score:.2f} | RSRS得分: {rsrs_score:.4f}")
         elif signal == 'SELL':
             report_lines.append(f"【推荐操作】 清仓")
             report_lines.append(f"  建议卖出所有持仓，持有现金")

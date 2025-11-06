@@ -50,16 +50,16 @@ class EtfPoolManager:
     def load_pool(self) -> List[Dict]:
         """
         从CSV加载ETF池配置
-        
+
         Returns:
             List[Dict]: ETF列表，每个ETF包含 code, name, index_name, list_date, notes
-            
+
         Raises:
             FileNotFoundError: 配置文件不存在
         """
         if not os.path.exists(self.config_file):
             raise FileNotFoundError(f"配置文件不存在: {self.config_file}")
-        
+
         pool = []
         with open(self.config_file, 'r', encoding='utf-8') as f:
             reader = csv.DictReader(f)
@@ -67,11 +67,12 @@ class EtfPoolManager:
                 pool.append({
                     'etf_code': row['etf_code'],
                     'etf_name': row['etf_name'],
+                    'index_code': row.get('index_code', ''),  # 新增index_code字段
                     'index_name': row.get('index_name', ''),
                     'list_date': row.get('list_date', ''),
                     'notes': row.get('notes', '')
                 })
-        
+
         self.pool = pool
         print(f"✅ 已加载 {len(pool)} 个ETF")
         return pool
@@ -87,14 +88,15 @@ class EtfPoolManager:
             pool = self.pool
         
         with open(self.config_file, 'w', encoding='utf-8', newline='') as f:
-            fieldnames = ['etf_code', 'etf_name', 'index_name', 'list_date', 'notes']
+            fieldnames = ['etf_code', 'etf_name', 'index_code', 'index_name', 'list_date', 'notes']
             writer = csv.DictWriter(f, fieldnames=fieldnames)
-            
+
             writer.writeheader()
             for etf in pool:
                 writer.writerow({
                     'etf_code': etf.get('etf_code', ''),
                     'etf_name': etf.get('etf_name', ''),
+                    'index_code': etf.get('index_code', ''),  # 新增index_code字段
                     'index_name': etf.get('index_name', ''),
                     'list_date': etf.get('list_date', ''),
                     'notes': etf.get('notes', '')
@@ -158,6 +160,7 @@ class EtfPoolManager:
             return {
                 'etf_code': info['ts_code'],
                 'etf_name': info.get('name', ''),
+                'index_code': info.get('index_code', ''),  # 新增index_code字段
                 'index_name': info.get('index_name', ''),
                 'list_date': info.get('list_date', ''),
                 'notes': ''
@@ -367,6 +370,7 @@ class EtfPoolManager:
                     fixed_etf = {
                         'etf_code': code,
                         'etf_name': etf_name,
+                        'index_code': info.get('index_code', etf.get('index_code', '')),  # 新增index_code字段
                         'index_name': info.get('index_name', etf.get('index_name', '')),
                         'list_date': info.get('list_date', etf.get('list_date', '')),
                         'notes': etf.get('notes', '')  # 保留原有notes
@@ -404,7 +408,7 @@ class EtfPoolManager:
         has_changes = False
         for old_etf, new_etf in valid_etfs:
             # 比较每个字段
-            for field in ['etf_name', 'index_name', 'list_date']:
+            for field in ['etf_name', 'index_code', 'index_name', 'list_date']:
                 old_val = old_etf.get(field, '')
                 new_val = new_etf.get(field, '')
                 
@@ -462,6 +466,7 @@ class EtfPoolManager:
             {
                 'etf_code': '159819.SZ',
                 'etf_name': '人工智能ETF',
+                'index_code': '',  # index_code字段，后续通过pool fix填充
                 'index_name': '中证人工智能产业指数',
                 'list_date': '20190812',
                 'notes': '科技类'
@@ -469,6 +474,7 @@ class EtfPoolManager:
             {
                 'etf_code': '515050.SH',
                 'etf_name': '5G通信ETF',
+                'index_code': '',  # index_code字段，后续通过pool fix填充
                 'index_name': '中证5G通信主题指数',
                 'list_date': '20190916',
                 'notes': '通信类'
@@ -476,6 +482,7 @@ class EtfPoolManager:
             {
                 'etf_code': '159770.SZ',
                 'etf_name': '机器人ETF',
+                'index_code': '',  # index_code字段，后续通过pool fix填充
                 'index_name': '中证机器人指数',
                 'list_date': '20180913',
                 'notes': '科技类'
@@ -483,6 +490,7 @@ class EtfPoolManager:
             {
                 'etf_code': '159792.SZ',
                 'etf_name': '互联网ETF',
+                'index_code': '',  # index_code字段，后续通过pool fix填充
                 'index_name': '中证互联网指数',
                 'list_date': '20181108',
                 'notes': '科技类'
@@ -490,6 +498,7 @@ class EtfPoolManager:
             {
                 'etf_code': '159755.SZ',
                 'etf_name': '电池ETF',
+                'index_code': '',  # index_code字段，后续通过pool fix填充
                 'index_name': '中证电池主题指数',
                 'list_date': '20210903',
                 'notes': '新能源'
@@ -497,6 +506,7 @@ class EtfPoolManager:
             {
                 'etf_code': '588590.SH',
                 'etf_name': '科创芯片ETF',
+                'index_code': '',  # index_code字段，后续通过pool fix填充
                 'index_name': '科创板芯片指数',
                 'list_date': '20220801',
                 'notes': '科技类'
@@ -504,6 +514,7 @@ class EtfPoolManager:
             {
                 'etf_code': '159851.SZ',
                 'etf_name': '金融科技ETF',
+                'index_code': '',  # index_code字段，后续通过pool fix填充
                 'index_name': '中证金融科技主题指数',
                 'list_date': '20191223',
                 'notes': '科技类'
@@ -511,6 +522,7 @@ class EtfPoolManager:
             {
                 'etf_code': '513100.SH',
                 'etf_name': '纳指ETF',
+                'index_code': '',  # index_code字段，后续通过pool fix填充
                 'index_name': 'NASDAQ100指数',
                 'list_date': '20130304',
                 'notes': '科技类'
@@ -518,6 +530,7 @@ class EtfPoolManager:
             {
                 'etf_code': '159928.SZ',
                 'etf_name': '消费ETF',
+                'index_code': '',  # index_code字段，后续通过pool fix填充
                 'index_name': '中证主要消费指数',
                 'list_date': '20130801',
                 'notes': '消费'
@@ -525,7 +538,7 @@ class EtfPoolManager:
         ]
         
         with open(config_file, 'w', encoding='utf-8', newline='') as f:
-            fieldnames = ['etf_code', 'etf_name', 'index_name', 'list_date', 'notes']
+            fieldnames = ['etf_code', 'etf_name', 'index_code', 'index_name', 'list_date', 'notes']
             writer = csv.DictWriter(f, fieldnames=fieldnames)
             
             writer.writeheader()

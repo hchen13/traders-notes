@@ -24,7 +24,7 @@ from sector_etf_rotation_strategy import (
 from sector_etf_rotation_strategy.utils import CacheManager
 
 
-def init_components(config_file='etf_pool.csv'):
+def init_components(config_file='etf_pool.csv', top_k=2, positions_file='etf_positions.csv'):
     """初始化所有组件"""
     # 创建默认ETF池
     if not os.path.exists(config_file):
@@ -41,7 +41,8 @@ def init_components(config_file='etf_pool.csv'):
         etf_pool_manager=pool_manager,
         momentum_scorer=momentum_scorer,
         rsrs_scorer=rsrs_scorer,
-        data_loader=loader
+        data_loader=loader,
+        top_k=top_k
     )
     
     return runner
@@ -50,9 +51,9 @@ def init_components(config_file='etf_pool.csv'):
 def cmd_signal(args):
     """生成交易信号"""
     print("初始化组件...")
-    runner = init_components(args.config)
+    runner = init_components(args.config, top_k=args.top_k, positions_file=args.positions)
     
-    signal_gen = SignalGenerator(runner)
+    signal_gen = SignalGenerator(runner, positions_file=args.positions)
     
     # 获取日期
     if args.date:
@@ -117,29 +118,45 @@ def cmd_backtest(args):
     print("初始化组件...")
     runner = init_components(args.config)
     
+    # 准备回测参数
+    params = {
+        'initial_cash': args.capital,
+        'commission_rate': args.commission,
+        'skip_days': args.skip_days
+    }
+    
     backtester = Backtester(
-        strategy_runner=runner,
-        initial_capital=args.capital,
-        commission=args.commission
+        loader=runner.loader,
+        etf_pool_manager=runner.pool_manager,
+        momentum_scorer=runner.momentum_scorer,
+        rsrs_scorer=runner.rsrs_scorer,
+        params=params
     )
     
     print(f"\n执行回测: {args.start} - {args.end}\n")
     
     try:
-        result = backtester.run_backtest(
-            start_date=args.start,
-            end_date=args.end,
-            verbose=True
-        )
+        # 准备数据
+        backtester.prepare_data(args.start, args.end)
         
-        print()
-        backtester.display_metrics()
+        # 检查skip_days是否合理
+        if backtester.skip_days >= len(backtester.list_of_dates):
+            print(f"⚠️  skip_days ({backtester.skip_days}) 大于等于总交易日数 ({len(backtester.list_of_dates)})")
+            print(f"   自动调整skip_days为总交易日数的一半: {len(backtester.list_of_dates) // 2}")
+            backtester.skip_days = len(backtester.list_of_dates) // 2
+        
+        # 计算分数
+        backtester.calculate_scores()
+        
+        # 运行回测
+        backtester.run()
+        
+        # 打印总结
+        backtester.print_summary()
         
         # 导出结果
         if args.export:
-            backtester.export_trades(f'{args.export}_trades.csv')
-            backtester.export_daily_records(f'{args.export}_daily.csv')
-            backtester.export_metrics(f'{args.export}_metrics.json')
+            backtester.generate_markdown_report(f'{args.export}_report.md')
         
     except Exception as e:
         print(f"❌ 回测失败: {e}")
@@ -299,6 +316,89 @@ def cmd_cache(args):
             sys.exit(1)
 
 
+def cmd_positions(args):
+    """管理持仓"""
+    from datetime import datetime, timedelta
+    from sector_etf_rotation_strategy.core import EtfPositionManager
+    from sector_etf_rotation_strategy.data import TushareLoader
+    
+    position_manager = EtfPositionManager(args.positions)
+    
+    if args.action == 'list':
+        position_manager.display_positions()
+    
+    elif args.action == 'add':
+        if not args.code:
+            print("❌ 请提供ETF代码")
+            sys.exit(1)
+        
+        # 格式化ETF代码
+        loader = TushareLoader()
+        formatted_code = loader.format_ts_code(args.code)
+        
+        # 获取ETF名称和价格信息
+        etf_name = None
+        entry_price = args.entry_price
+        entry_date = args.entry_date
+        
+        # 从数据源获取ETF名称
+        try:
+            etf_info = loader.get_etf_info(formatted_code)
+            # 使用extname字段获取ETF名称
+            etf_name = etf_info.get('extname') or etf_info.get('csname') or etf_info.get('name') or formatted_code
+        except Exception as e:
+            print(f"⚠️ 获取ETF信息失败: {e}")
+            etf_name = formatted_code
+        
+        # 如果没有提供entry_price，则获取最新价格
+        if entry_price is None:
+            try:
+                # 获取最近30天的数据以确保有最新数据
+                end_date = datetime.now().strftime('%Y%m%d')
+                start_date = (datetime.now() - timedelta(days=30)).strftime('%Y%m%d')
+                
+                df = loader.get_etf_daily(formatted_code, start_date, end_date)
+                if not df.empty:
+                    # 使用最新一天的收盘价作为entry_price
+                    latest_data = df.iloc[-1]
+                    entry_price = latest_data['close']
+                    if not entry_date:
+                        entry_date = latest_data['trade_date']
+            except Exception as e:
+                print(f"⚠️ 获取ETF价格失败: {e}")
+        
+        # 如果entry_date仍未设置，则使用当前日期
+        if not entry_date:
+            entry_date = datetime.now().strftime('%Y%m%d')
+        
+        position_manager.add_position(
+            code=formatted_code,
+            name=etf_name,
+            entry_price=entry_price,
+            entry_date=entry_date
+        )
+        position_manager.save_positions()
+        print(f"✅ 已添加持仓: {formatted_code}")
+    
+    elif args.action == 'remove':
+        if not args.code:
+            print("❌ 请提供ETF代码")
+            sys.exit(1)
+        
+        # 格式化ETF代码
+        loader = TushareLoader()
+        formatted_code = loader.format_ts_code(args.code)
+        
+        position_manager.remove_position(formatted_code)
+        position_manager.save_positions()
+        print(f"✅ 已移除持仓: {formatted_code}")
+    
+    elif args.action == 'clear':
+        position_manager.clear_positions()
+        position_manager.save_positions()
+        print("✅ 已清空所有持仓")
+
+
 def main():
     """主函数"""
     parser = argparse.ArgumentParser(
@@ -340,7 +440,7 @@ def main():
   python cli.py backtest --start 20240901 --end 20240930 --export backtest_sep
   
   # 缓存单个ETF的完整历史
-  python cli.py cache etf --code 513110.SH
+  python cli.py cache etf --code 513100.SH
   
   # 缓存ETF池的完整历史
   python cli.py cache etf-pool
@@ -359,6 +459,21 @@ def main():
   
   # 强制清空所有缓存（不需要确认）
   python cli.py cache clear --force
+  
+  # 显示当前持仓
+  python cli.py positions list
+  
+  # 添加持仓（自动获取名称和价格）
+  python cli.py positions add 513100
+  
+  # 添加持仓（指定价格）
+  python cli.py positions add 513100 --entry_price 4.50
+  
+  # 移除持仓
+  python cli.py positions remove 513100
+  
+  # 清空所有持仓
+  python cli.py positions clear
         """
     )
     
@@ -371,6 +486,8 @@ def main():
                               help='报告格式')
     signal_parser.add_argument('--save', action='store_true', help='保存报告到文件')
     signal_parser.add_argument('--config', default='etf_pool.csv', help='ETF池配置文件')
+    signal_parser.add_argument('--positions', default='etf_positions.csv', help='持仓文件')
+    signal_parser.add_argument('--top-k', type=int, default=2, help='选择前k个ETF作为候选 (默认2)')
     
     # pool 子命令
     pool_parser = subparsers.add_parser('pool', help='管理ETF池')
@@ -401,6 +518,16 @@ def main():
     cache_parser.add_argument('--force', action='store_true', help='强制缓存，不检查日期')
     cache_parser.add_argument('--config', default='etf_pool.csv', help='ETF池配置文件')
     
+    # positions 子命令
+    positions_parser = subparsers.add_parser('positions', help='管理持仓')
+    positions_parser.add_argument('action', choices=['list', 'add', 'remove', 'clear'],
+                                 help='操作类型')
+    positions_parser.add_argument('code', nargs='?', help='ETF代码（用于add/remove）')
+    positions_parser.add_argument('--entry_price', type=float, help='入场价格（用于add）')
+    positions_parser.add_argument('--entry_date', help='入场日期（用于add）')
+    positions_parser.add_argument('--positions', default='etf_positions.csv', help='持仓文件')
+    positions_parser.add_argument('--config', default='etf_pool.csv', help='ETF池配置文件')
+    
     args = parser.parse_args()
     
     if not args.command:
@@ -416,6 +543,8 @@ def main():
         cmd_backtest(args)
     elif args.command == 'cache':
         cmd_cache(args)
+    elif args.command == 'positions':
+        cmd_positions(args)
 
 
 if __name__ == '__main__':

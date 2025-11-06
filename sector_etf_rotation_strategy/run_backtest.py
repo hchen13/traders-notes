@@ -30,9 +30,15 @@ def main():
     backtest_params = {
         'initial_cash': 100000,           # 初始资金（元）
         'commission_rate': 0.0005,        # 手续费率（万分之5）
-        'top_k': 2,                       # 最大持仓ETF数量
+        'top_k': 3,                       # 最大持仓ETF数量 (从2增加到3)
         'momentum_threshold': 20,         # 动量阈值
         'skip_days': 100,                 # 跳过前N天
+        'min_cash_ratio': 0.15,           # 最小现金比例限制 (15%)
+        'use_weighted_allocation': True,  # 启用按RSRS加权分配
+        'max_position_ratio': 0.20,       # 单个ETF最大仓位比例 (20%)
+        'min_position_ratio': 0.05,       # 单个ETF最小仓位比例 (5%)
+        'rsrs_weight': 0.7,               # RSRS权重占比
+        'momentum_weight': 0.3,           # 动量权重占比
     }
     
     # 打分器参数
