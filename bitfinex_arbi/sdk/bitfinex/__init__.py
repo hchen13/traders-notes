@@ -17,8 +17,12 @@ class BitfinexAdapter:
     """Bitfinex永续合约适配器"""
     NAME = "Bitfinex"
 
-    def __init__(self):
-        """初始化适配器"""
+    def __init__(self, trades_window: float = 60.0):
+        """初始化适配器
+        
+        Args:
+            trades_window: trades缓存时间窗口(秒)，保留最近n秒内的所有trades，默认60秒
+        """
         self.ws_url = "wss://api-pub.bitfinex.com/ws/2"
         self.ws: Optional[Any] = None
 
@@ -36,7 +40,7 @@ class BitfinexAdapter:
         self.cache_threshold = 1.0
 
         # trades缓存时间窗口(秒)，保留最近n秒内的所有trades
-        self.trades_window = 60.0
+        self.trades_window = trades_window
 
         # 推送统计: 记录每次推送的时间戳用于计算平均间隔
         # 使用 deque(maxlen) 限制大小，避免无限增长
