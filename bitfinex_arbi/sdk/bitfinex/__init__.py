@@ -81,9 +81,19 @@ class BitfinexAdapter:
                     self.logger.error("所有连接尝试均失败")
                     raise
 
-    async def subscribe(self, asset: str):
-        """订阅永续合约数据"""
-        symbol = f"t{asset.upper()}F0:USTF0"
+    async def subscribe(self, asset: str, market_type="perp"):
+        """订阅数据
+        
+        Args:
+            asset: 资产名称，如 'BTC'
+            market_type: 'perp' (永续合约) 或 'spot' (现货)
+        """
+        if market_type == "spot":
+            # 现货市场: tBTCUSD, tETHUSD 等
+            symbol = f"t{asset.upper()}USD"
+        else:
+            # 永续合约: tBTCF0:USTF0
+            symbol = f"t{asset.upper()}F0:USTF0"
 
         if symbol in self.subscribed:
             return
@@ -394,9 +404,12 @@ class BitfinexAdapter:
                 self._trades_max_interval = max(self._trades_max_interval, interval)
         self._trades_push_times.append(now)
 
-    async def get_orderbook(self, asset: str) -> Dict[str, List[List[float]]]:
+    async def get_orderbook(self, asset: str, market_type="perp") -> Dict[str, List[List[float]]]:
         """获取orderbook数据"""
-        symbol = f"t{asset.upper()}F0:USTF0"
+        if market_type == "spot":
+            symbol = f"t{asset.upper()}USD"
+        else:
+            symbol = f"t{asset.upper()}F0:USTF0"
 
         if symbol not in self.cache:
             raise Exception(f"未订阅 {symbol}")
@@ -412,7 +425,7 @@ class BitfinexAdapter:
 
         return orderbook
 
-    async def get_trades(self, asset: str, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+    async def get_trades(self, asset: str, limit: Optional[int] = None, market_type="perp") -> List[Dict[str, Any]]:
         """获取trades数据
 
         返回时间窗口内的所有trades，可选limit参数限制返回数量
@@ -420,11 +433,15 @@ class BitfinexAdapter:
         Args:
             asset: 资产名称，如 'BTC'
             limit: 可选，限制返回的最大数量，None表示返回全部
+            market_type: 'perp' (永续合约) 或 'spot' (现货)
 
         Returns:
             时间窗口内的trades列表（从旧到新排序）
         """
-        symbol = f"t{asset.upper()}F0:USTF0"
+        if market_type == "spot":
+            symbol = f"t{asset.upper()}USD"
+        else:
+            symbol = f"t{asset.upper()}F0:USTF0"
 
         if symbol not in self.cache:
             raise Exception(f"未订阅 {symbol}")
@@ -441,9 +458,9 @@ class BitfinexAdapter:
             return list(trades_deque)[-limit:]
         return list(trades_deque)
 
-    async def get_best_prices(self, asset: str) -> Tuple[Decimal, Decimal]:
+    async def get_best_prices(self, asset: str, market_type="perp") -> Tuple[Decimal, Decimal]:
         """获取最优买卖价"""
-        orderbook = await self.get_orderbook(asset)
+        orderbook = await self.get_orderbook(asset, market_type)
 
         if not orderbook['bids'] or not orderbook['asks']:
             raise Exception("orderbook数据不完整")
@@ -453,9 +470,12 @@ class BitfinexAdapter:
 
         return ask_price, bid_price
 
-    def is_orderbook_fresh(self, asset: str) -> bool:
+    def is_orderbook_fresh(self, asset: str, market_type="perp") -> bool:
         """检查orderbook缓存是否新鲜"""
-        symbol = f"t{asset.upper()}F0:USTF0"
+        if market_type == "spot":
+            symbol = f"t{asset.upper()}USD"
+        else:
+            symbol = f"t{asset.upper()}F0:USTF0"
 
         if symbol not in self.cache:
             return False

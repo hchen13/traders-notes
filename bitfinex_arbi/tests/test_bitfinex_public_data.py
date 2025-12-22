@@ -52,18 +52,31 @@ COLORS = {
 class BitfinexMonitor:
     """Bitfinex 数据监控器"""
 
-    def __init__(self):
+    def __init__(self, market_type="spot"):
+        """
+        Args:
+            market_type: 'spot' 或 'perp'，默认为现货
+        """
         self.adapter = BitfinexAdapter()
         self.adapter.trades_window = 60.0  # 60秒缓存窗口
         self.console = Console()
         self.running = True
         self.start_time = time.time()
+        self.market_type = market_type  # 记录市场类型
         
         # EMA 平滑器用于系统指标
         self._ema_alpha = 0.2  # EMA 平滑系数 (越小越平滑)
         self._cpu_ema: Optional[float] = None
         self._mem_ema: Optional[float] = None
         self._process = psutil.Process()  # 当前进程
+        
+        # 根据市场类型确定 symbol
+        if market_type == "spot":
+            self.symbol = "tBTCUSD"  # 现货
+            self.display_name = "BTC-SPOT"
+        else:
+            self.symbol = "tBTCF0:USTF0"  # 永续
+            self.display_name = "BTC-PERP"
     
     def _update_ema(self, current: float, ema: Optional[float]) -> float:
         """更新 EMA 值"""
@@ -113,7 +126,7 @@ class BitfinexMonitor:
         title.append("BITFINEX", style="bold cyan")
         title.append(" Public Data Monitor ", style="bold white")
         title.append("│ ", style="dim")
-        title.append("BTC-PERP", style="bold yellow")
+        title.append(self.display_name, style="bold yellow")
         title.append(" │ ", style="dim")
         title.append(f"Uptime: {hours:02d}:{minutes:02d}:{seconds:02d}", style="dim green")
         title.append(" │ ", style="dim")
@@ -135,7 +148,7 @@ class BitfinexMonitor:
         """创建 Orderbook 表格"""
         try:
             # 直接访问缓存，避免 async
-            symbol = "tBTCF0:USTF0"
+            symbol = self.symbol
             if symbol not in self.adapter.cache:
                 return Panel(Text("等待数据...", style="dim"), title="📊 Orderbook")
 
@@ -248,7 +261,7 @@ class BitfinexMonitor:
     def create_orderbook_summary(self) -> Panel:
         """创建 Orderbook 总结"""
         try:
-            symbol = "tBTCF0:USTF0"
+            symbol = self.symbol
             if symbol not in self.adapter.cache:
                 return Panel(Text("等待数据...", style="dim"), title="📈 Summary")
 
@@ -311,7 +324,7 @@ class BitfinexMonitor:
     def create_trades_table(self) -> Panel:
         """创建 Trades 表格"""
         try:
-            symbol = "tBTCF0:USTF0"
+            symbol = self.symbol
             if symbol not in self.adapter.cache:
                 return Panel(Text("等待数据...", style="dim"), title="💹 Recent Trades")
 
@@ -364,7 +377,7 @@ class BitfinexMonitor:
     def create_trades_summary(self) -> Panel:
         """创建 Trades 统计"""
         try:
-            symbol = "tBTCF0:USTF0"
+            symbol = self.symbol
             if symbol not in self.adapter.cache:
                 return Panel(Text("等待数据...", style="dim"), title="📊 Trade Stats")
 
@@ -503,8 +516,8 @@ class BitfinexMonitor:
         try:
             # 订阅数据
             self.console.print("[dim]Connecting to Bitfinex...[/dim]")
-            await self.adapter.subscribe("BTC")
-            self.console.print("[green]✓ Subscribed to BTC-PERP[/green]")
+            await self.adapter.subscribe("BTC", market_type=self.market_type)
+            self.console.print(f"[green]✓ Subscribed to BTC-{self.market_type}[/green]")
 
             # 等待初始数据
             self.console.print("[dim]Waiting for initial data...[/dim]")
@@ -545,7 +558,14 @@ class BitfinexMonitor:
 
 async def main():
     """主函数"""
-    monitor = BitfinexMonitor()
+    import argparse
+    
+    parser = argparse.ArgumentParser(description='Bitfinex Public Data Monitor')
+    parser.add_argument('--market', choices=['spot', 'perp'], default='spot',
+                       help='市场类型: spot(现货) 或 perp(永续)')
+    args = parser.parse_args()
+    
+    monitor = BitfinexMonitor(market_type=args.market)
     try:
         await monitor.run()
     except KeyboardInterrupt:
