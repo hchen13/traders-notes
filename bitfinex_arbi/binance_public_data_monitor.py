@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """
-Bitfinex Public Data TUI Monitor
+Binance Public Data TUI Monitor
 
-实时监控 Bitfinex 永续合约的 orderbook 和 trades 数据
+实时监控 Binance 永续合约的 orderbook 和 trades 数据
 使用 Rich 库构建终端 UI 界面
 """
 
 import asyncio
+import logging
 import sys
 import os
 import time
+
+# 禁用 SDK 日志输出，避免干扰 UI
+logging.getLogger('sdk.binance').setLevel(logging.WARNING)
 from datetime import datetime
 from typing import Optional
 
@@ -30,7 +34,7 @@ except ImportError:
     print("请安装依赖: pip install rich psutil")
     sys.exit(1)
 
-from sdk.bitfinex import BitfinexAdapter
+from sdk.binance import BinanceAdapter
 
 
 # 颜色主题
@@ -49,34 +53,23 @@ COLORS = {
 }
 
 
-class BitfinexMonitor:
-    """Bitfinex 数据监控器"""
+class BinanceMonitor:
+    """Binance 数据监控器"""
 
-    def __init__(self, market_type="spot"):
-        """
-        Args:
-            market_type: 'spot' 或 'perp'，默认为现货
-        """
-        self.adapter = BitfinexAdapter()
+    def __init__(self):
+        self.adapter = BinanceAdapter()
         self.adapter.trades_window = 60.0  # 60秒缓存窗口
         self.console = Console()
         self.running = True
         self.start_time = time.time()
-        self.market_type = market_type  # 记录市场类型
+        self.symbol = "BTCUSDT"  # Binance永续合约
+        self.display_name = "BTC-PERP"
         
         # EMA 平滑器用于系统指标
         self._ema_alpha = 0.2  # EMA 平滑系数 (越小越平滑)
         self._cpu_ema: Optional[float] = None
         self._mem_ema: Optional[float] = None
         self._process = psutil.Process()  # 当前进程
-        
-        # 根据市场类型确定 symbol
-        if market_type == "spot":
-            self.symbol = "tBTCUSD"  # 现货
-            self.display_name = "BTC-SPOT"
-        else:
-            self.symbol = "tBTCF0:USTF0"  # 永续
-            self.display_name = "BTC-PERP"
     
     def _update_ema(self, current: float, ema: Optional[float]) -> float:
         """更新 EMA 值"""
@@ -123,7 +116,7 @@ class BitfinexMonitor:
 
         title = Text()
         title.append("🚀 ", style="bold")
-        title.append("BITFINEX", style="bold cyan")
+        title.append("BINANCE", style="bold cyan")
         title.append(" Public Data Monitor ", style="bold white")
         title.append("│ ", style="dim")
         title.append(self.display_name, style="bold yellow")
@@ -159,6 +152,11 @@ class BitfinexMonitor:
             bids = orderbook.get('bids', [])[:10]
             asks = orderbook.get('asks', [])[:10]
             timestamp = orderbook.get('timestamp', 0)
+            
+            # 获取symbol精度信息
+            symbol_info = self.adapter.get_symbol_info(symbol)
+            price_precision = symbol_info['price_precision'] if symbol_info else 2
+            quantity_precision = symbol_info['quantity_precision'] if symbol_info else 3
 
             # 计算最大 qty 用于背景填充比例
             all_qtys = [item[1] for item in bids] + [item[1] for item in asks]
@@ -173,80 +171,82 @@ class BitfinexMonitor:
                 padding=(0, 1),
             )
 
-            # ASK 列（右侧显示）
-            table.add_column("Depth", justify="right", style="dim red", width=8)
-            table.add_column("#", justify="center", style="dim", width=3)
-            table.add_column("Qty", justify="right", width=10)
-            table.add_column("ASK", justify="right", style=COLORS['ask'], width=12)
-            table.add_column("│", justify="center", style="dim", width=1)
             # BID 列（左侧显示）
-            table.add_column("BID", justify="right", style=COLORS['bid'], width=12)
-            table.add_column("Qty", justify="right", width=10)
-            table.add_column("#", justify="center", style="dim", width=3)
             table.add_column("Depth", justify="right", style="dim green", width=8)
+            table.add_column("Qty", justify="right", width=12)
+            table.add_column("BID", justify="right", style=COLORS['bid'], width=14)
+            table.add_column("│", justify="center", style="dim", width=1)
+            # ASK 列（右侧显示）- Binance 没有 count 信息，移除 "#" 列
+            table.add_column("ASK", justify="right", style=COLORS['ask'], width=14)
+            table.add_column("Qty", justify="right", width=12)
+            table.add_column("Depth", justify="right", style="dim red", width=8)
 
             # asks 已按升序排列，asks[0] 是 best ask（最低价）
             max_rows = max(len(asks), len(bids))
             for i in range(max_rows):
                 # ASK 数据
                 ask_depth = ""
-                ask_count = ""
                 ask_qty_text = Text()
                 ask_price = ""
 
                 if i < len(asks):
                     item = asks[i]
                     price, qty = item[0], item[1]
-                    count = item[2] if len(item) > 2 else 1
                     depth_usd = price * qty
 
-                    ask_price = f"${price:,.0f}"
-                    ask_count = str(count)
+                    # 使用完整精度显示价格和数量
+                    price_fmt = f"{price:.{price_precision}f}"
+                    qty_fmt = f"{qty:.{quantity_precision}f}"
+                    
+                    ask_price = f"${price_fmt}"
+                    ask_qty_text = Text(qty_fmt)
                     ask_depth = self.format_usd_value(depth_usd)
 
                     # 背景填充比例
                     fill_ratio = qty / max_qty
                     # 使用不同深度的红色背景
                     if fill_ratio > 0.7:
-                        ask_qty_text = Text(f"{qty:.4f}", style="on red")
+                        ask_qty_text.style = "on red"
                     elif fill_ratio > 0.4:
-                        ask_qty_text = Text(f"{qty:.4f}", style="on dark_red")
+                        ask_qty_text.style = "on dark_red"
                     elif fill_ratio > 0.2:
-                        ask_qty_text = Text(f"{qty:.4f}", style="on grey30")
+                        ask_qty_text.style = "on grey30"
                     else:
-                        ask_qty_text = Text(f"{qty:.4f}", style="dim red")
+                        ask_qty_text.style = "dim red"
 
                 # BID 数据
                 bid_price = ""
                 bid_qty_text = Text()
-                bid_count = ""
                 bid_depth = ""
 
                 if i < len(bids):
                     item = bids[i]
                     price, qty = item[0], item[1]
-                    count = item[2] if len(item) > 2 else 1
                     depth_usd = price * qty
 
-                    bid_price = f"${price:,.0f}"
-                    bid_count = str(count)
+                    # 使用完整精度显示价格和数量
+                    price_fmt = f"{price:.{price_precision}f}"
+                    qty_fmt = f"{qty:.{quantity_precision}f}"
+                    
+                    bid_price = f"${price_fmt}"
+                    bid_qty_text = Text(qty_fmt)
                     bid_depth = self.format_usd_value(depth_usd)
 
                     # 背景填充比例
                     fill_ratio = qty / max_qty
                     if fill_ratio > 0.7:
-                        bid_qty_text = Text(f"{qty:.4f}", style="on green")
+                        bid_qty_text.style = "on green"
                     elif fill_ratio > 0.4:
-                        bid_qty_text = Text(f"{qty:.4f}", style="on dark_green")
+                        bid_qty_text.style = "on dark_green"
                     elif fill_ratio > 0.2:
-                        bid_qty_text = Text(f"{qty:.4f}", style="on grey30")
+                        bid_qty_text.style = "on grey30"
                     else:
-                        bid_qty_text = Text(f"{qty:.4f}", style="dim green")
+                        bid_qty_text.style = "dim green"
 
                 table.add_row(
-                    ask_depth, ask_count, ask_qty_text, ask_price,
+                    bid_depth, bid_qty_text, bid_price,
                     "│",
-                    bid_price, bid_qty_text, bid_count, bid_depth
+                    ask_price, ask_qty_text, ask_depth
                 )
 
             # 更新时间
@@ -282,12 +282,16 @@ class BitfinexMonitor:
             spread_bps = (spread / best_bid) * 10000
             spread_pct = (spread / mid_price) * 100  # 百分比：delta / mid
 
-            # 兼容 [price, qty] 和 [price, qty, count] 两种格式
+            # 计算总数量和总价值
             total_bid_qty = sum(item[1] for item in bids)
             total_ask_qty = sum(item[1] for item in asks)
             total_bid_usd = sum(item[0] * item[1] for item in bids)
             total_ask_usd = sum(item[0] * item[1] for item in asks)
             imbalance = (total_bid_qty - total_ask_qty) / (total_bid_qty + total_ask_qty) * 100
+
+            # 获取精度
+            symbol_info = self.adapter.get_symbol_info(symbol)
+            price_precision = symbol_info['price_precision'] if symbol_info else 2
 
             # 创建摘要表格
             table = Table(box=None, show_header=False, expand=True, padding=(0, 1))
@@ -296,13 +300,19 @@ class BitfinexMonitor:
             table.add_column("Label2", style="dim")
             table.add_column("Value2", style="bold yellow", justify="right")
 
+            # 使用完整精度显示价格
+            mid_fmt = f"{mid_price:.{price_precision}f}"
+            spread_fmt = f"{spread:.{price_precision}f}"
+            bid_fmt = f"{best_bid:.{price_precision}f}"
+            ask_fmt = f"{best_ask:.{price_precision}f}"
+
             table.add_row(
-                "Mid Price:", f"${mid_price:,.2f}",
-                "Spread:", f"${spread:.2f} ({spread_pct:.4f}% / {spread_bps:.2f}bps)"
+                "Mid Price:", f"${mid_fmt}",
+                "Spread:", f"${spread_fmt} ({spread_pct:.4f}% / {spread_bps:.2f}bps)"
             )
             table.add_row(
-                "Best Bid:", f"[green]${best_bid:,.2f}[/green]",
-                "Best Ask:", f"[red]${best_ask:,.2f}[/red]"
+                "Best Bid:", f"[green]${bid_fmt}[/green]",
+                "Best Ask:", f"[red]${ask_fmt}[/red]"
             )
             table.add_row(
                 "Bid Depth:", f"{total_bid_qty:.4f} ({self.format_usd_value(total_bid_usd)})",
@@ -338,6 +348,11 @@ class BitfinexMonitor:
             if not trades:
                 return Panel(Text("暂无交易", style="dim"), title="💹 Recent Trades")
 
+            # 获取精度
+            symbol_info = self.adapter.get_symbol_info(symbol)
+            price_precision = symbol_info['price_precision'] if symbol_info else 2
+            quantity_precision = symbol_info['quantity_precision'] if symbol_info else 3
+
             # 创建表格
             table = Table(
                 box=box.ROUNDED,
@@ -347,26 +362,33 @@ class BitfinexMonitor:
                 padding=(0, 1),
             )
 
-            table.add_column("Time", justify="center", style="dim")
-            table.add_column("Side", justify="center")
-            table.add_column("Price", justify="right")
-            table.add_column("Amount", justify="right")
-            table.add_column("Value", justify="right", style="dim")
+            table.add_column("Time", justify="center", style="dim", width=10)
+            table.add_column("Side", justify="center", width=6)
+            table.add_column("Price", justify="right", width=14)
+            table.add_column("Amount", justify="right", width=12)
+            table.add_column("Value", justify="right", style="dim", width=14)
 
             for trade in trades:
                 trade_time = datetime.fromtimestamp(trade['timestamp'] / 1000).strftime('%H:%M:%S')
                 side = trade['side'].upper()
                 side_style = COLORS['buy'] if side == 'BUY' else COLORS['sell']
-                price = f"${trade['price']:,.2f}"
-                amount = f"{abs(trade['amount']):.6f}"
-                value = f"${abs(trade['amount']) * trade['price']:,.2f}"
+                
+                # 使用完整精度显示价格和数量
+                price_fmt = f"{trade['price']:.{price_precision}f}"
+                amount_fmt = f"{abs(trade['quantity']):.{quantity_precision}f}"
+                value = abs(trade['quantity']) * trade['price']
+                
+                price = f"${price_fmt}"
+                amount = amount_fmt
+                # 固定格式，避免宽度变化
+                value_fmt = f"${value:>12,.2f}"
 
                 table.add_row(
                     trade_time,
                     f"[{side_style}]{side}[/{side_style}]",
                     price,
                     amount,
-                    value
+                    value_fmt
                 )
 
             return Panel(table, title=f"💹 Recent Trades ({len(trades_deque)} cached)", border_style="magenta")
@@ -389,16 +411,20 @@ class BitfinexMonitor:
             if not trades:
                 return Panel(Text("暂无交易", style="dim"), title="📊 Trade Stats")
 
+            # 获取精度
+            symbol_info = self.adapter.get_symbol_info(symbol)
+            quantity_precision = symbol_info['quantity_precision'] if symbol_info else 3
+
             # 统计
             buy_count = sum(1 for t in trades if t['side'] == 'buy')
             sell_count = sum(1 for t in trades if t['side'] == 'sell')
 
-            buy_volume = sum(abs(t['amount']) for t in trades if t['side'] == 'buy')
-            sell_volume = sum(abs(t['amount']) for t in trades if t['side'] == 'sell')
+            buy_volume = sum(abs(t['quantity']) for t in trades if t['side'] == 'buy')
+            sell_volume = sum(abs(t['quantity']) for t in trades if t['side'] == 'sell')
             net_volume = buy_volume - sell_volume
 
-            buy_value = sum(abs(t['amount']) * t['price'] for t in trades if t['side'] == 'buy')
-            sell_value = sum(abs(t['amount']) * t['price'] for t in trades if t['side'] == 'sell')
+            buy_value = sum(abs(t['quantity']) * t['price'] for t in trades if t['side'] == 'buy')
+            sell_value = sum(abs(t['quantity']) * t['price'] for t in trades if t['side'] == 'sell')
 
             time_span = (trades[-1]['timestamp'] - trades[0]['timestamp']) / 1000
 
@@ -409,19 +435,24 @@ class BitfinexMonitor:
             table.add_column("Label2", style="dim")
             table.add_column("Value2", justify="right")
 
+            # 使用完整精度显示成交量
+            buy_vol_fmt = f"{buy_volume:.{quantity_precision}f}"
+            sell_vol_fmt = f"{sell_volume:.{quantity_precision}f}"
+            net_vol_fmt = f"{net_volume:+.{quantity_precision}f}"
+
             table.add_row(
                 "Buys:", f"[green]{buy_count}[/green]",
                 "Sells:", f"[red]{sell_count}[/red]"
             )
             table.add_row(
-                "Buy Vol:", f"[green]{buy_volume:.6f}[/green]",
-                "Sell Vol:", f"[red]{sell_volume:.6f}[/red]"
+                "Buy Vol:", f"[green]{buy_vol_fmt}[/green]",
+                "Sell Vol:", f"[red]{sell_vol_fmt}[/red]"
             )
 
             net_style = "green" if net_volume > 0 else "red"
             pressure = "BUY" if net_volume > 0 else "SELL"
             table.add_row(
-                "Net Vol:", f"[{net_style}]{net_volume:+.6f}[/{net_style}]",
+                "Net Vol:", f"[{net_style}]{net_vol_fmt}[/{net_style}]",
                 "Pressure:", f"[{net_style}]{pressure}[/{net_style}]"
             )
             table.add_row(
@@ -511,17 +542,21 @@ class BitfinexMonitor:
 
     async def run(self):
         """运行监控器"""
-        self.console.print("\n[bold cyan]🚀 Starting Bitfinex Monitor...[/bold cyan]\n")
-
+        self.console.print("\n[bold cyan]🚀 Starting Binance Monitor...[/bold cyan]\n")
+        
         try:
             # 订阅数据
-            self.console.print("[dim]Connecting to Bitfinex...[/dim]")
-            await self.adapter.subscribe("BTC", market_type=self.market_type)
-            self.console.print(f"[green]✓ Subscribed to BTC-{self.market_type}[/green]")
-
+            self.console.print(f"[dim]Symbol: {self.symbol} ({self.display_name})[/dim]")
+            self.console.print("[dim]Channels: @depth@100ms, @aggTrade[/dim]")
+            self.console.print("[dim]Connecting...[/dim]")
+            
+            await self.adapter.subscribe("BTC")
+            self.console.print("[green]✓ Subscribed successfully[/green]")
+            
             # 等待初始数据
             self.console.print("[dim]Waiting for initial data...[/dim]")
             await asyncio.sleep(2)
+            self.console.print("[green]✓ Ready[/green]\n")
 
             # 创建布局
             layout = self.create_layout()
@@ -530,13 +565,13 @@ class BitfinexMonitor:
             with Live(
                 self.generate_display(layout),
                 console=self.console,
-                refresh_per_second=4,
+                refresh_per_second=10,
                 screen=True,
             ) as live:
                 while self.running:
                     try:
                         live.update(self.generate_display(layout))
-                        await asyncio.sleep(0.25)
+                        await asyncio.sleep(0.1)
                     except asyncio.CancelledError:
                         break
 
@@ -558,14 +593,7 @@ class BitfinexMonitor:
 
 async def main():
     """主函数"""
-    import argparse
-    
-    parser = argparse.ArgumentParser(description='Bitfinex Public Data Monitor')
-    parser.add_argument('--market', choices=['spot', 'perp'], default='spot',
-                       help='市场类型: spot(现货) 或 perp(永续)')
-    args = parser.parse_args()
-    
-    monitor = BitfinexMonitor(market_type=args.market)
+    monitor = BinanceMonitor()
     try:
         await monitor.run()
     except KeyboardInterrupt:
@@ -579,4 +607,3 @@ if __name__ == "__main__":
         asyncio.run(main())
     except KeyboardInterrupt:
         print("\n✓ Exited")
-
