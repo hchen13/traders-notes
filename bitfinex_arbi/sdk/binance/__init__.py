@@ -277,6 +277,24 @@ class BinanceAdapter:
                     self.logger.error(f"获取交易对信息失败: {e}")
                     raise
 
+    def get_symbol(self, asset: str, market_type: str = "perp") -> str:
+        """获取完整的交易对符号
+
+        Args:
+            asset: 资产名称，如 'BTC'
+            market_type: 'perp' (永续合约) 或 'spot' (现货)
+
+        Returns:
+            完整的交易对符号：
+            - 永续合约：BTCUSDT
+            - 现货市场：BTC
+        """
+        if market_type == "spot":
+            return asset.upper()
+        else:
+            # 永续合约通常以USDT结尾
+            return f"{asset.upper()}USDT"
+
     def get_symbol_info(self, symbol: str):
         """从缓存中获取特定交易对的精度信息（同步方法）"""
         return self.symbol_info_cache.get(symbol)
@@ -709,6 +727,7 @@ class BinanceAdapter:
         orderbook = await self.get_orderbook(asset, market_type)
         
         if not orderbook['bids'] or not orderbook['asks']:
+            self.logger.error(f"Binance orderbook坏数据: {orderbook}")
             raise Exception("orderbook数据不完整")
         
         bid_price = Decimal(str(orderbook['bids'][0][0]))

@@ -5,10 +5,11 @@
 
 import asyncio
 import logging
+import time
 from datetime import datetime
 from typing import Optional, Dict, Any
 from decimal import Decimal
-
+import traceback
 import numpy as np
 
 
@@ -77,6 +78,11 @@ class PriceFeed:
         
         # 日志记录器
         self.logger = logging.getLogger(__name__)
+    
+    @property
+    def progress(self) -> float:
+        """获取数据准备进度"""
+        return min(len(self.reference_queue), len(self.target_queue)) / self.buffer_size
         
     @property
     def reference(self) -> np.ndarray:
@@ -129,15 +135,11 @@ class PriceFeed:
     def symbol(self, exchange: str) -> str:
         """获取交易所对应的交易对符号"""
         if exchange == 'reference':
-            # Binance永续合约格式
-            return f"{self.asset.upper()}USDT"
+            # 使用Binance适配器的get_symbol方法
+            return self.reference_adapter.get_symbol(self.asset, self.reference_market_type)
         elif exchange == 'target':
-            if self.target_market_type == "perp":
-                # Bitfinex永续合约格式
-                return f"t{self.asset.upper()}F0:USTF0"
-            elif self.target_market_type == "spot":
-                # Bitfinex现货格式
-                return f"t{self.asset.upper()}USD"
+            # 使用Bitfinex适配器的get_symbol方法
+            return self.target_adapter.get_symbol(self.asset, self.target_market_type)
         else:
             raise ValueError(f"未知的交易所类型: {exchange}")
 
@@ -170,12 +172,12 @@ class PriceFeed:
                 "ask": ask,
                 "bid": bid,
                 "fair_price": fair_price,
-                "mark_price": fair_price,  # 使用公允价格作为标记价格
                 "spread": spread
             }
             
         except Exception as e:
             self.logger.error(f"从 {exchange_name} 获取深度数据失败: {e}")
+            self.logger.error(traceback.format_exc())
             return None
 
     def save_depth(self, item: Dict[str, Any], event_time: datetime, exchange: str):
@@ -261,6 +263,131 @@ class PriceFeed:
         target_ready = len(self.target_queue) > self.buffer_size
         return reference_ready and target_ready
 
+    def get_trades_volume_sequence(self, trades_window_seconds: int = 60):
+        """
+        获取成交量序列
+
+        Args:
+            trades_window_seconds: 成交量统计时间窗口，默认60秒
+
+        Returns:
+            返回一个列表，包含每秒的成交量数据
+            格式: [(timestamp1, volume1), (timestamp2, volume2), ...]
+        """
+        try:
+            # 获取参考交易所的trades数据
+            symbol = self.symbol('reference')
+            if symbol not in self.reference_adapter.cache:
+                return []
+
+            trades_deque = self.reference_adapter.cache[symbol].get('trades')
+            if not trades_deque:
+                return []
+                
+            # 按时间戳分组，计算每秒的总成交量
+            volume_by_second = {}
+            current_time_ms = int(time.time() * 1000)
+            cutoff_time_ms = current_time_ms - trades_window_seconds * 1000
+            
+            for trade in trades_deque:
+                trade_time_ms = trade.get('timestamp', 0)
+                if trade_time_ms < cutoff_time_ms:
+                    continue
+                    
+                # 转换为秒级时间戳（向下取整）
+                second_timestamp = int(trade_time_ms / 1000)
+                volume = abs(trade.get('quantity', 0))
+                
+                if second_timestamp not in volume_by_second:
+                    volume_by_second[second_timestamp] = 0
+                volume_by_second[second_timestamp] += volume
+            
+            # 转换为有序列表
+            return sorted([(ts, vol) for ts, vol in volume_by_second.items()])
+            
+        except Exception as e:
+            self.logger.error(f"获取成交量序列失败: {e}")
+            return []
+    
+    def get_trades_direction_stats(self):
+        """
+        获取交易方向统计
+        
+        Returns:
+            返回一个字典，包含买入和卖出统计
+            格式: {'buy_volume': x, 'sell_volume': y, 'buy_count': a, 'sell_count': b}
+        """
+        try:
+            # 获取参考交易所的trades数据
+            symbol = self.symbol('reference')
+            if symbol not in self.reference_adapter.cache:
+                return {'buy_volume': 0, 'sell_volume': 0, 'buy_count': 0, 'sell_count': 0}
+                
+            trades_deque = self.reference_adapter.cache[symbol].get('trades')
+            if not trades_deque:
+                return {'buy_volume': 0, 'sell_volume': 0, 'buy_count': 0, 'sell_count': 0}
+            
+            # 分别统计买入和卖出的总量和笔数
+            buy_volume = 0
+            sell_volume = 0
+            buy_count = 0
+            sell_count = 0
+            
+            for trade in trades_deque:
+                side = trade.get('side', '').lower()
+                quantity = abs(trade.get('quantity', 0))
+                
+                if side == 'buy':
+                    buy_volume += quantity
+                    buy_count += 1
+                elif side == 'sell':
+                    sell_volume += quantity
+                    sell_count += 1
+            
+            return {
+                'buy_volume': buy_volume,
+                'sell_volume': sell_volume,
+                'buy_count': buy_count,
+                'sell_count': sell_count
+            }
+            
+        except Exception as e:
+            self.logger.error(f"获取交易方向统计失败: {e}")
+            return {'buy_volume': 0, 'sell_volume': 0, 'buy_count': 0, 'sell_count': 0}
+    
+    def get_large_trades_activity(self, large_order_threshold: float = 1.0):
+        """
+        获取大单活动检测
+        
+        Args:
+            large_order_threshold: 大单阈值，默认1.0 BTC
+            
+        Returns:
+            返回布尔值，表示是否存在大单活动
+            格式: True 或 False
+        """
+        try:
+            # 获取参考交易所的trades数据
+            symbol = self.symbol('reference')
+            if symbol not in self.reference_adapter.cache:
+                return False
+                
+            trades_deque = self.reference_adapter.cache[symbol].get('trades')
+            if not trades_deque:
+                return False
+            
+            # 检查是否存在单笔交易数量超过阈值
+            for trade in trades_deque:
+                quantity = abs(trade.get('quantity', 0))
+                if quantity > large_order_threshold:
+                    return True
+            
+            return False
+            
+        except Exception as e:
+            self.logger.error(f"检测大单活动失败: {e}")
+            return False
+    
     def get_status(self) -> Dict[str, Any]:
         """
         获取价格数据源状态信息

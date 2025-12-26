@@ -72,10 +72,10 @@ class BitfinexMonitor:
         
         # 根据市场类型确定 symbol
         if market_type == "spot":
-            self.symbol = "tBTCUSD"  # 现货
+            self.symbol = self.adapter.get_symbol("BTC", "spot")  # 现货: tBTCUST
             self.display_name = "BTC-SPOT"
         else:
-            self.symbol = "tBTCF0:USTF0"  # 永续
+            self.symbol = self.adapter.get_symbol("BTC", "perp")  # 永续: tBTCF0:USTF0
             self.display_name = "BTC-PERP"
     
     def _update_ema(self, current: float, ema: Optional[float]) -> float:
@@ -517,7 +517,15 @@ class BitfinexMonitor:
             # 订阅数据
             self.console.print("[dim]Connecting to Bitfinex...[/dim]")
             await self.adapter.subscribe("BTC", market_type=self.market_type)
-            self.console.print(f"[green]✓ Subscribed to BTC-{self.market_type}[/green]")
+
+            # 获取交易对信息并显示
+            symbol_info = self.adapter.get_symbol_info(self.symbol)
+            if symbol_info:
+                lot_size = symbol_info.get('lot_size', 'N/A')
+                min_order_size = symbol_info.get('min_order_size', 'N/A')
+                self.console.print(f"[green]✓ Subscribed to BTC-{self.market_type} (lot_size={lot_size}, min_order_size={min_order_size})[/green]")
+            else:
+                self.console.print(f"[green]✓ Subscribed to BTC-{self.market_type}[/green]")
 
             # 等待初始数据
             self.console.print("[dim]Waiting for initial data...[/dim]")

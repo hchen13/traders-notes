@@ -124,115 +124,155 @@ if spread[-1] < 0:
 策略包含增强版的价格驱动验证机制，通过监控Binance异常成交活动来确保交易决策的合理性：
 
 **核心思路**:
-- **Binance异常成交检测**: 监控Binance是否有反常的成交量激增和大单活动
-- **Target相对平静**: Bitfinex等套利交易所的成交相对平稳，没有异常活动
+- **成交量激增检测**: 监控Binance是否有反常的成交量激增
+- **大单活动检测**: 检测是否有大额交易活动
 - **成交方向策略验证**: 验证Binance的成交方向与策略交易方向是否一致
 
-#### 5.1 Binance异常成交检测
+#### 5.1 成交量序列分析
 
-**成交量激增检测**:
+**成交量序列获取**:
 ```python
-def detect_binance_volume_anomaly(binance_volumes, baseline_multiplier=3.0):
+def get_trades_volume_sequence(trades_window_seconds=60):
     """
-    检测Binance是否有异常成交量激增
+    获取成交量序列
+    
+    Args:
+        trades_window_seconds: 成交量统计时间窗口，默认60秒
+        
+    Returns:
+        返回一个列表，包含每秒的成交量数据
+        格式: [(timestamp1, volume1), (timestamp2, volume2), ...]
     """
-    baseline_volume = np.mean(binance_volumes[-20:])  # 20期基线
-    current_volume = binance_volumes[-1]
-
-    return current_volume > baseline_volume * baseline_multiplier
+    # 从 PriceFeed 的缓存中获取 trades 数据
+    # 按时间戳分组，计算每秒的总成交量
+    # 返回时间序列和对应的成交量
 ```
 
-**大单活动检测**:
+#### 5.2 成交方向统计
+
+**交易方向统计**:
 ```python
-def detect_large_orders(binance_trades, large_order_threshold=1.0):
+def get_trades_direction_stats():
     """
-    检测是否有反常大单（以BTC为例）
+    获取交易方向统计
+    
+    Returns:
+        返回一个字典，包含买入和卖出统计
+        格式: {'buy_volume': x, 'sell_volume': y, 'buy_count': a, 'sell_count': b}
     """
-    # 识别大额成交（>1 BTC或等值USDT）
-    large_orders = [trade for trade in binance_trades
-                   if trade['size'] > large_order_threshold]
-
-    # 大单成交金额占比
-    large_order_volume = sum(order['size'] * order['price']
-                           for order in large_orders)
-    total_volume = sum(trade['size'] * trade['price']
-                      for trade in binance_trades)
-
-    return large_order_volume / total_volume > 0.3  # 大单占比>30%
+    # 从缓存中获取最近的 trades 数据
+    # 分别统计买入和卖出的总量和笔数
 ```
 
-#### 5.2 Target市场相对平静判断
+#### 5.3 大单活动检测
 
-**成交量波动性检测**:
+**大单检测**:
 ```python
-def is_target_market_calm(target_volumes, volatility_threshold=0.5):
+def get_large_trades_activity(large_order_threshold=1.0):
     """
-    判断Bitfinex等目标市场是否相对平静
+    获取大单活动检测
+    
+    Args:
+        large_order_threshold: 大单阈值，默认1.0 BTC
+        
+    Returns:
+        返回布尔值，表示是否存在大单活动
+        格式: True 或 False
     """
-    volume_std = np.std(target_volumes[-10:])
-    volume_mean = np.mean(target_volumes[-10:])
-
-    return volume_std / volume_mean < volatility_threshold
+    # 遍历最近的 trades 数据
+    # 检查是否存在单笔交易数量超过阈值
+    # 发现大单即返回 True
 ```
 
-#### 5.3 成交方向与策略一致性验证
-
-**方向一致性检查**:
-```python
-def validate_trading_direction(strategy_signal, binance_trades):
-    """
-    验证Binance成交方向与策略信号方向是否一致
-    """
-    if strategy_signal == 'LONG':
-        # 做多信号：应该有大量主动买入
-        buy_volume = sum(trade['size'] for trade in binance_trades
-                        if trade['side'] == 'buy' and trade['maker'] == False)
-        sell_volume = sum(trade['size'] for trade in binance_trades
-                         if trade['side'] == 'sell' and trade['maker'] == False)
-        return buy_volume > sell_volume * 1.5  # 买入明显大于卖出
-
-    elif strategy_signal == 'SHORT':
-        # 做空信号：应该有大量主动卖出
-        sell_volume = sum(trade['size'] for trade in binance_trades
-                         if trade['side'] == 'sell' and trade['maker'] == False)
-        buy_volume = sum(trade['size'] for trade in binance_trades
-                        if trade['side'] == 'buy' and trade['maker'] == False)
-        return sell_volume > buy_volume * 1.5  # 卖出明显大于买入
-```
-
-#### 5.4 综合验证逻辑
+#### 5.4 增强的价格驱动验证
 
 **完整验证流程**:
 ```python
-def enhanced_driven_by_reference(strategy_signal, binance_data, target_data):
+def driven_by_reference(target_prices, reference_prices, upper, lower, signal_length,
+                      price_feed=None, strategy_signal=None,
+                      volume_spike_multiplier=1.3, large_order_threshold=1.0, 
+                      direction_multiplier=1.5):
     """
-    完整的价格驱动验证逻辑
+    判断价格变动是否由参考价格驱动（增强版）
+    
+    Args:
+        target_prices: 目标价格数组
+        reference_prices: 参考价格数组
+        upper: 上轨数组
+        lower: 下轨数组
+        signal_length: 信号长度
+        price_feed: 价格数据源管理器实例（可选）
+        strategy_signal: 策略信号类型（'LONG' 或 'SHORT'）（可选）
+        volume_spike_multiplier: 成交量激增倍数，默认1.3
+        large_order_threshold: 大单阈值，默认1.0 BTC
+        direction_multiplier: 方向对比倍数，默认1.5
+        
+    Returns:
+        True 如果由参考价格驱动
     """
-    # 1. Binance异常成交量检测
-    volume_anomaly = detect_binance_volume_anomaly(binance_data['volumes'])
-    large_orders = detect_large_orders(binance_data['recent_trades'])
-
-    # 2. Target市场相对平静判断
-    target_calm = is_target_market_calm(target_data['volumes'])
-
-    # 3. 成交方向与策略一致性验证
-    direction_aligned = validate_trading_direction(strategy_signal, binance_data['recent_trades'])
-
-    # 综合判断：所有条件都满足才认为是reference驱动的价格运动
-    return volume_anomaly and large_orders and target_calm and direction_aligned
+    # 1. 保留原有的价格变动检测逻辑
+    # 2. 添加成交量激增检测
+    volume_sequence = price_feed.get_trades_volume_sequence()
+    if not volume_sequence:
+        return False
+    
+    # 获取最近N秒的平均成交量
+    avg_volume = sum(v for _, v in volume_sequence[-window_seconds:]) / min(window_seconds, len(volume_sequence))
+    current_volume = volume_sequence[-1][1] if volume_sequence else 0
+    
+    # 检测成交量激增
+    volume_spike = current_volume > avg_volume * volume_spike_multiplier
+    
+    # 3. 添加大单活动检测
+    large_order_activity = price_feed.get_large_trades_activity(large_order_threshold)
+    
+    # 4. 添加成交方向一致性检查
+    # 获取最近的交易方向统计
+    direction_stats = price_feed.get_trades_direction_stats()
+    
+    if strategy_signal == 'LONG':
+        # 做多信号时应有大量买入
+        buy_sell_ratio = direction_stats.get('buy_volume', 0) / max(direction_stats.get('sell_volume', 1), 1)
+        return buy_sell_ratio > direction_multiplier
+    elif strategy_signal == 'SHORT':
+        # 做空信号时应有大量卖出
+        sell_buy_ratio = direction_stats.get('sell_volume', 0) / max(direction_stats.get('buy_volume', 1), 1)
+        return sell_buy_ratio > direction_multiplier
 ```
 
-**参数设计**:
-- `baseline_multiplier`: 成交量激增阈值（建议2-5倍）
-- `large_order_threshold`: 大单阈值（BTC: 1 BTC, ETH: 10 ETH等）
-- `large_order_ratio`: 大单占比阈值（建议30%以上）
-- `volatility_threshold`: 成交量波动性阈值（建议0.5）
-- `direction_multiplier`: 方向对比倍数（建议1.5倍）
+#### 5.5 策略引擎参数扩展
+
+**StrategyEngine 构造函数增强**:
+```python
+def __init__(self, asset, lookback_length, signal_length, 
+             mult, max_spread_percent, mult_close=None,
+             volume_spike_multiplier=1.3, large_order_threshold=1.0, 
+             direction_multiplier=1.5):
+    """
+    初始化策略引擎（增强版）
+    
+    Args:
+        asset: 交易资产
+        lookback_length: 回看长度
+        signal_length: 信号长度
+        mult: 开仓布林带倍数
+        max_spread_percent: 最大价差百分比
+        mult_close: 平仓布林带倍数，为None时等于mult（向下兼容）
+        volume_spike_multiplier: 成交量激增倍数，默认1.3
+        large_order_threshold: 大单阈值，默认1.0 BTC
+        direction_multiplier: 方向对比倍数，默认1.5
+    """
+```
+
+**参数说明**:
+- `volume_spike_multiplier`: 成交量激增倍数，默认1.3。当当前成交量超过平均成交量的1.3倍时，认为存在成交量激增。
+- `large_order_threshold`: 大单阈值，默认1.0 BTC。当单笔交易数量超过此阈值时，认为存在大单活动。
+- `direction_multiplier`: 方向对比倍数，默认1.5。当买入/卖出成交量比率超过此倍数时，认为方向一致。
 
 **数据需求**:
-1. **Binance逐笔成交数据**: 价格、成交量、方向、maker/taker标识
+1. **Binance逐笔成交数据**: 价格、成交量、方向
 2. **成交量时间序列**: 用于计算基线和异常检测
-3. **目标交易所成交量**: 用于平静度判断
+3. **交易方向统计**: 用于验证方向一致性
 
 **验证时机**: 在策略发出交易信号后执行，确保交易决策基于真实的价格驱动事件，而非技术性噪音。
 
