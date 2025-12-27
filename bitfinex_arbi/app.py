@@ -161,7 +161,7 @@ if __name__ == "__main__":
     parser.add_argument('-s', '--signal-length', type=int, default=5)
     parser.add_argument('-i', '--interval', type=float, default=0.5)
     parser.add_argument('--mult', type=float, default=1)
-    parser.add_argument('--mult-close', type=float, default=0)
+    parser.add_argument('--mult-close', type=float, default=1)
     args = parser.parse_args()
 
     asset = args.asset
@@ -175,7 +175,7 @@ if __name__ == "__main__":
 
     # 开发阶段调试参数
     interval = 0.2
-    lookback_length = 60
+    lookback_length = 120
 
     try:
         asyncio.run(main())

@@ -17,3 +17,7 @@ plotly>=5.15.0
 # 可选依赖
 kaleido>=0.2.1      # Plotly静态图片导出（可选）
 pytest>=7.4.0       # 单元测试（可选）
+
+# Polymarket采集工具
+requests>=2.31.0    # HTTP请求库
+playwright>=1.40.0  # 浏览器自动化工具

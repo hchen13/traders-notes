@@ -523,7 +523,7 @@ class BitfinexMonitor:
             if symbol_info:
                 lot_size = symbol_info.get('lot_size', 'N/A')
                 min_order_size = symbol_info.get('min_order_size', 'N/A')
-                self.console.print(f"[green]✓ Subscribed to BTC-{self.market_type} (lot_size={lot_size}, min_order_size={min_order_size})[/green]")
+                self.console.print(f"[green]✓ Subscribed to BTC-{self.market_type}:{self.symbol} (lot_size={lot_size}, min_order_size={min_order_size})[/green]")
             else:
                 self.console.print(f"[green]✓ Subscribed to BTC-{self.market_type}[/green]")
 

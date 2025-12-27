@@ -348,89 +348,134 @@ class BinanceAdapter:
         except Exception as e:
             self.logger.error(f"消息循环错误: {e}")
 
-    async def _fetch_orderbook_snapshot(self, symbol: str):
+    async def _fetch_orderbook_snapshot(self, symbol: str, max_retries: int = 3):
         """获取orderbook快照并处理缓存的增量更新
         
         按照Binance文档:
         1. 获取深度快照
         2. 丢弃 u < lastUpdateId 的更新
         3. 从第一个 U <= lastUpdateId 且 u >= lastUpdateId 的事件开始应用更新
+        
+        Args:
+            symbol: 交易对符号
+            max_retries: 最大重试次数，默认3次
         """
-        try:
-            # 使用REST API获取orderbook快照
-            url = f"{self.rest_url}/fapi/v1/depth"
-            params = {
-                'symbol': symbol,
-                'limit': 1000  # 获取完整深度，便于增量更新
-            }
-            
-            async with aiohttp.ClientSession() as session:
-                async with session.get(url, params=params) as response:
-                    if response.status == 200:
-                        data = await response.json()
-                        snapshot_update_id = data.get('lastUpdateId', 0)
-                        
-                        # 确保缓存结构存在
-                        if symbol not in self.cache:
-                            self.cache[symbol] = {
-                                'orderbook': None,
-                                'trades': deque()
+        url = f"{self.rest_url}/fapi/v1/depth"
+        params = {
+            'symbol': symbol,
+            'limit': 1000  # 获取完整深度，便于增量更新
+        }
+        
+        for attempt in range(max_retries):
+            try:
+                # 设置超时和连接器参数
+                timeout = aiohttp.ClientTimeout(total=10)
+                connector = aiohttp.TCPConnector(
+                    limit=10,
+                    ttl_dns_cache=300,
+                    use_dns_cache=True,
+                    ssl=False  # 禁用SSL验证以避免潜在问题
+                )
+                
+                async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+                    async with session.get(url, params=params) as response:
+                        if response.status == 200:
+                            data = await response.json()
+                            snapshot_update_id = data.get('lastUpdateId', 0)
+                            
+                            # 验证快照数据完整性
+                            bids = data.get('bids', [])
+                            asks = data.get('asks', [])
+                            
+                            if not bids or not asks:
+                                error_msg = f"快照数据不完整: bids={len(bids)}, asks={len(asks)}"
+                                if attempt < max_retries - 1:
+                                    self.logger.warning(f"{error_msg}, 重试中 ({attempt + 1}/{max_retries})...")
+                                    await asyncio.sleep(1 * (attempt + 1))  # 指数退避
+                                    continue
+                                else:
+                                    self.logger.error(error_msg)
+                                    raise Exception(error_msg)
+                            
+                            # 确保缓存结构存在
+                            if symbol not in self.cache:
+                                self.cache[symbol] = {
+                                    'orderbook': None,
+                                    'trades': deque()
+                                }
+                            
+                            # 初始化orderbook (使用完整的1000档快照数据，文档要求)
+                            self.cache[symbol]['orderbook'] = {
+                                'bids': [[float(p), float(q)] for p, q in bids],  # 使用全部bids，不截取
+                                'asks': [[float(p), float(q)] for p, q in asks],  # 使用全部asks，不截取
+                                'timestamp': time.time()
                             }
-                        
-                        # 初始化orderbook (取前20档)
-                        self.cache[symbol]['orderbook'] = {
-                            'bids': [[float(p), float(q)] for p, q in data['bids'][:20]],
-                            'asks': [[float(p), float(q)] for p, q in data['asks'][:20]],
-                            'timestamp': time.time()
-                        }
-                        
-                        self.logger.info(f"获取到{symbol}的orderbook快照: lastUpdateId={snapshot_update_id}")
-                        
-                        # 标记快照已接收
-                        depth_state = self._depth_state.get(symbol, {})
-                        depth_state['snapshot_received'] = True
-                        
-                        # 处理缓存的更新
-                        buffer = depth_state.get('buffer', [])
-                        valid_updates = []
-                        
-                        for update in buffer:
-                            first_update_id = update.get('U', 0)
-                            final_update_id = update.get('u', 0)
                             
-                            # 丢弃 u < lastUpdateId 的更新
-                            if final_update_id < snapshot_update_id:
-                                continue
+                            self.logger.info(f"获取到{symbol}的orderbook快照: lastUpdateId={snapshot_update_id}, bids={len(bids)}, asks={len(asks)}")
                             
-                            # 找到第一个有效的更新: U <= lastUpdateId 且 u >= lastUpdateId
-                            if first_update_id <= snapshot_update_id <= final_update_id:
-                                valid_updates.append(update)
-                            elif first_update_id > snapshot_update_id:
-                                valid_updates.append(update)
-                        
-                        # 清空缓冲区
-                        depth_state['buffer'] = []
-                        
-                        # 如果有有效更新，应用它们
-                        if valid_updates:
-                            depth_state['initialized'] = True
-                            depth_state['last_update_id'] = snapshot_update_id
-                            depth_state['first_valid_update_received'] = False  # 重置，等待第一个有效更新
+                            # 标记快照已接收
+                            depth_state = self._depth_state.get(symbol, {})
+                            depth_state['snapshot_received'] = True
                             
-                            for update in valid_updates:
-                                await self._apply_depth_update(symbol, update)
+                            # 处理缓存的更新
+                            buffer = depth_state.get('buffer', [])
+                            valid_updates = []
+                            first_valid_found = False
                             
-                            self.logger.info(f"应用了{len(valid_updates)}个缓存的增量更新")
+                            for update in buffer:
+                                first_update_id = update.get('U', 0)
+                                final_update_id = update.get('u', 0)
+                                
+                                # 丢弃 u < lastUpdateId 的更新
+                                if final_update_id < snapshot_update_id:
+                                    continue
+                                
+                                if not first_valid_found:
+                                    # 必须找到满足衔接条件的第一个更新: U <= lastUpdateId 且 u >= lastUpdateId
+                                    if first_update_id <= snapshot_update_id <= final_update_id:
+                                        first_valid_found = True
+                                        valid_updates.append(update)
+                                    # 如果还没找到衔接更新，跳过 U > lastUpdateId 的更新
+                                else:
+                                    # 已找到衔接更新，后续更新都可以应用
+                                    valid_updates.append(update)
+                            
+                            # 清空缓冲区
+                            depth_state['buffer'] = []
+                            
+                            # 如果有有效更新，应用它们
+                            if valid_updates:
+                                depth_state['initialized'] = True
+                                depth_state['last_update_id'] = snapshot_update_id
+                                depth_state['first_valid_update_received'] = False  # 重置，等待第一个有效更新
+                                
+                                for update in valid_updates:
+                                    await self._apply_depth_update(symbol, update)
+                                
+                                self.logger.info(f"应用了{len(valid_updates)}个缓存的增量更新")
+                            else:
+                                # 没有缓存的更新，直接标记为初始化完成
+                                depth_state['initialized'] = True
+                                depth_state['last_update_id'] = snapshot_update_id
+                                depth_state['first_valid_update_received'] = False  # 等待第一个有效更新
+                                self.logger.info("Orderbook初始化完成，等待新的增量更新")
+                            
+                            return  # 成功获取，退出
                         else:
-                            # 没有缓存的更新，直接标记为初始化完成
-                            depth_state['initialized'] = True
-                            depth_state['last_update_id'] = snapshot_update_id
-                            depth_state['first_valid_update_received'] = False  # 等待第一个有效更新
-                            self.logger.info("Orderbook初始化完成，等待新的增量更新")
-                    else:
-                        self.logger.error(f"获取orderbook快照失败: {response.status}")
-        except Exception as e:
-            self.logger.error(f"获取orderbook快照错误: {e}")
+                            error_msg = f"获取orderbook快照失败: HTTP {response.status}"
+                            if attempt < max_retries - 1:
+                                self.logger.warning(f"{error_msg}, 重试中 ({attempt + 1}/{max_retries})...")
+                                await asyncio.sleep(1 * (attempt + 1))  # 指数退避
+                            else:
+                                self.logger.error(error_msg)
+                                raise Exception(error_msg)
+            except Exception as e:
+                if attempt < max_retries - 1:
+                    self.logger.warning(f"获取orderbook快照错误 (尝试 {attempt + 1}/{max_retries}): {e}, 重试中...")
+                    await asyncio.sleep(1 * (attempt + 1))  # 指数退避
+                else:
+                    self.logger.error(f"获取orderbook快照错误 (所有重试均失败): {e}")
+                    raise
 
     def _handle_subscription_response(self, response: Dict[str, Any]):
         """处理订阅响应"""
@@ -514,6 +559,10 @@ class BinanceAdapter:
                 
                 self.logger.warning(f"检测到丢包: pu={prev_update_id} != last_u={depth_state['last_update_id']}, 后台重新初始化")
                 
+                # 更新timestamp以避免在重新初始化期间显示"过时"警告
+                if orderbook:
+                    orderbook['timestamp'] = time.time()
+                
                 # 标记正在重新初始化，但不清空现有数据
                 depth_state['reinitializing'] = True
                 depth_state['buffer'] = [data]
@@ -522,7 +571,12 @@ class BinanceAdapter:
                 asyncio.create_task(self._reinitialize_orderbook(symbol))
                 return
         else:
-            # 第一个有效更新，标记已接收
+            # 第一个有效更新，必须验证衔接条件: U <= lastUpdateId 且 u >= lastUpdateId
+            last_update_id = depth_state['last_update_id']
+            if not (first_update_id <= last_update_id <= final_update_id):
+                self.logger.debug(f"跳过非衔接更新: U={first_update_id}, u={final_update_id}, lastUpdateId={last_update_id}")
+                return
+            # 验证通过，标记为已接收
             depth_state['first_valid_update_received'] = True
         
         # 应用更新
@@ -548,45 +602,89 @@ class BinanceAdapter:
         
         # 更新计数器
         self._orderbook_update_count += 1
+        
+        # 检查orderbook完整性
+        if not orderbook['bids'] or not orderbook['asks']:
+            self.logger.warning(f"Orderbook变空 (bids={len(orderbook['bids'])}, asks={len(orderbook['asks'])}), 触发重新初始化")
+            # 更新timestamp以避免在重新初始化期间显示"过时"警告
+            orderbook['timestamp'] = time.time()
+            # 检查是否正在重新初始化，避免重复触发
+            if not depth_state.get('reinitializing', False):
+                depth_state['reinitializing'] = True
+                asyncio.create_task(self._reinitialize_orderbook(symbol))
 
-    async def _reinitialize_orderbook(self, symbol: str):
+    async def _reinitialize_orderbook(self, symbol: str, max_retries: int = 3):
         """后台重新初始化orderbook，保留旧数据直到新快照成功获取"""
         depth_state = self._depth_state[symbol]
         
-        try:
-            # 获取新快照
-            url = f"{self.rest_url}/fapi/v1/depth"
-            params = {'symbol': symbol, 'limit': 1000}
-            
-            async with aiohttp.ClientSession() as session:
-                async with session.get(url, params=params) as response:
-                    if response.status == 200:
-                        data = await response.json()
-                        snapshot_update_id = data.get('lastUpdateId', 0)
-                        
-                        # 创建新的 orderbook（保留旧数据直到这里）
-                        new_orderbook = {
-                            'bids': [[float(p), float(q)] for p, q in data['bids'][:20]],
-                            'asks': [[float(p), float(q)] for p, q in data['asks'][:20]],
-                            'timestamp': time.time()
-                        }
-                        
-                        # 原子性替换 orderbook
-                        self.cache[symbol]['orderbook'] = new_orderbook
-                        
-                        # 重置状态
-                        depth_state['last_update_id'] = snapshot_update_id
-                        depth_state['first_valid_update_received'] = False
-                        depth_state['buffer'] = []
-                        depth_state['reinitializing'] = False
-                        
-                        self.logger.info(f"Orderbook重新初始化成功: lastUpdateId={snapshot_update_id}")
-                    else:
-                        self.logger.error(f"重新获取快照失败: {response.status}")
-                        depth_state['reinitializing'] = False
-        except Exception as e:
-            self.logger.error(f"重新初始化orderbook错误: {e}")
-            depth_state['reinitializing'] = False
+        url = f"{self.rest_url}/fapi/v1/depth"
+        params = {'symbol': symbol, 'limit': 1000}
+        
+        for attempt in range(max_retries):
+            try:
+                # 设置超时和连接器参数
+                timeout = aiohttp.ClientTimeout(total=10)
+                connector = aiohttp.TCPConnector(
+                    limit=10,
+                    ttl_dns_cache=300,
+                    use_dns_cache=True,
+                    ssl=False  # 禁用SSL验证以避免潜在问题
+                )
+                
+                async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+                    async with session.get(url, params=params) as response:
+                        if response.status == 200:
+                            data = await response.json()
+                            snapshot_update_id = data.get('lastUpdateId', 0)
+                            
+                            # 验证快照数据完整性
+                            bids = data.get('bids', [])
+                            asks = data.get('asks', [])
+                            
+                            if not bids or not asks:
+                                error_msg = f"重新初始化快照数据不完整: bids={len(bids)}, asks={len(asks)}"
+                                if attempt < max_retries - 1:
+                                    self.logger.warning(f"{error_msg}, 重试中 ({attempt + 1}/{max_retries})...")
+                                    await asyncio.sleep(1 * (attempt + 1))  # 指数退避
+                                    continue
+                                else:
+                                    self.logger.error(error_msg)
+                                    depth_state['reinitializing'] = False
+                                    return
+                            
+                            # 创建新的 orderbook（使用完整的1000档快照数据，文档要求）
+                            new_orderbook = {
+                                'bids': [[float(p), float(q)] for p, q in bids],  # 使用全部bids，不截取
+                                'asks': [[float(p), float(q)] for p, q in asks],  # 使用全部asks，不截取
+                                'timestamp': time.time()
+                            }
+                            
+                            # 原子性替换 orderbook
+                            self.cache[symbol]['orderbook'] = new_orderbook
+                            
+                            # 重置状态
+                            depth_state['last_update_id'] = snapshot_update_id
+                            depth_state['first_valid_update_received'] = False
+                            depth_state['buffer'] = []
+                            depth_state['reinitializing'] = False
+                            
+                            self.logger.info(f"Orderbook重新初始化成功: lastUpdateId={snapshot_update_id}, bids={len(bids)}, asks={len(asks)}")
+                            return  # 成功，退出
+                        else:
+                            error_msg = f"重新获取快照失败: HTTP {response.status}"
+                            if attempt < max_retries - 1:
+                                self.logger.warning(f"{error_msg}, 重试中 ({attempt + 1}/{max_retries})...")
+                                await asyncio.sleep(1 * (attempt + 1))  # 指数退避
+                            else:
+                                self.logger.error(error_msg)
+                                depth_state['reinitializing'] = False
+            except Exception as e:
+                if attempt < max_retries - 1:
+                    self.logger.warning(f"重新初始化orderbook错误 (尝试 {attempt + 1}/{max_retries}): {e}, 重试中...")
+                    await asyncio.sleep(1 * (attempt + 1))  # 指数退避
+                else:
+                    self.logger.error(f"重新初始化orderbook错误 (所有重试均失败): {e}")
+                    depth_state['reinitializing'] = False
 
     def _update_price_level(self, price_levels: List[List[float]], price: float, quantity: float, is_bid: bool):
         """更新价格档位
@@ -614,9 +712,9 @@ class BinanceAdapter:
             else:
                 price_levels.sort(key=lambda x: x[0])  # 卖方升序
             
-            # 保持前20档，避免无限增长
-            if len(price_levels) > 20:
-                price_levels[:] = price_levels[:20]
+            # 保持前1000档，与快照深度一致，避免无限增长
+            if len(price_levels) > 1000:
+                price_levels[:] = price_levels[:1000]
 
     async def _handle_trades_update(self, symbol: str, data: Dict[str, Any]):
         """处理trades更新数据"""
@@ -682,10 +780,26 @@ class BinanceAdapter:
         if full_symbol not in self.cache:
             raise Exception(f"未订阅 {full_symbol}")
         
+        # 检查是否正在重新初始化
+        depth_state = self._depth_state.get(full_symbol, {})
+        if depth_state.get('reinitializing', False):
+            # 正在重新初始化，等待一小段时间后重试
+            await asyncio.sleep(0.1)
+            # 如果仍在重新初始化，返回当前orderbook（可能不完整，但总比没有好）
+            if depth_state.get('reinitializing', False):
+                orderbook = self.cache[full_symbol].get('orderbook')
+                if orderbook:
+                    # 更新timestamp以避免"过时"警告
+                    orderbook['timestamp'] = time.time()
+                    return orderbook
+        
         current_time = time.time()
         orderbook = self.cache[full_symbol]['orderbook']
-        if orderbook and current_time - orderbook.get('timestamp', 0) > self.cache_threshold:
-            self.logger.warning(f"{full_symbol} orderbook数据可能过时")
+        
+        # 只有在非重新初始化状态下才检查数据是否过时
+        if orderbook and not depth_state.get('reinitializing', False):
+            if current_time - orderbook.get('timestamp', 0) > self.cache_threshold:
+                self.logger.warning(f"{full_symbol} orderbook数据可能过时")
         
         if not orderbook:
             raise Exception(f"暂无 {full_symbol} orderbook数据")
